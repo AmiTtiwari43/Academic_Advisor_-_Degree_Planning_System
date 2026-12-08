@@ -269,6 +269,21 @@
   color: var(--color-slate-500);
 }
 
+.inputError {
+  border-color: #DC2626;
+}
+
+.inputError:focus {
+  border-color: #DC2626;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.15);
+}
+
+.fieldError {
+  font-size: 12px;
+  color: #B91C1C;
+  font-weight: 500;
+}
+
 .alertSuccess {
   background: var(--color-status-success-bg);
   border: 1px solid var(--color-status-success-border);

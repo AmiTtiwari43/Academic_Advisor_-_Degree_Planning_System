@@ -313,3 +313,109 @@ def test_admin_can_reject_moderator_signup_request(signup_auth_setup):
     )
     assert login_res.status_code == status.HTTP_400_BAD_REQUEST
     assert "declined" in login_res.json()["detail"].lower()
+
+
+@pytest.mark.django_db
+def test_field_validations_across_signup_signin_and_profile(signup_auth_setup):
+    """Verify phone number, names, email, username, registration ID, and login field validations."""
+    anon = APIClient()
+    inst_a = signup_auth_setup["inst_a"]
+
+    # 1. Sign-Up rejects invalid phone numbers, invalid names, bad email, bad reg ID, and weak password
+    invalid_signup = anon.post(
+        "/api/auth/register/",
+        {
+            "username": "ab",
+            "email": "not-an-email",
+            "password": "weak",
+            "confirm_password": "mismatch",
+            "first_name": "Alex123",
+            "last_name": "999",
+            "institution_id": str(inst_a.id),
+            "role": Role.STUDENT,
+            "registration_number": "BAD ID WITH SPACES!",
+            "phone_number": "abc12",
+        },
+        format="json",
+    )
+    assert invalid_signup.status_code == status.HTTP_400_BAD_REQUEST
+    err_body = invalid_signup.json()
+    for field in [
+        "username",
+        "email",
+        "password",
+        "first_name",
+        "last_name",
+        "registration_number",
+        "phone_number",
+    ]:
+        assert field in err_body, f"Expected validation error on {field}: {err_body}"
+
+    # Short / overly long phone digits are rejected
+    short_phone = anon.post(
+        "/api/auth/register/",
+        {
+            "username": "valid_student_phone",
+            "email": "valid_phone@sua.edu",
+            "password": "StrongPassword123!",
+            "confirm_password": "StrongPassword123!",
+            "first_name": "Taylor",
+            "last_name": "Brooks",
+            "institution_id": str(inst_a.id),
+            "role": Role.STUDENT,
+            "phone_number": "12345",
+        },
+        format="json",
+    )
+    assert short_phone.status_code == status.HTTP_400_BAD_REQUEST
+    assert "phone_number" in short_phone.json()
+
+    # 2. Sign-In validates identifier formatting & non-blank password
+    bad_login = anon.post(
+        "/api/auth/login/",
+        {"username": "has spaces", "password": "   "},
+        format="json",
+    )
+    assert bad_login.status_code == status.HTTP_400_BAD_REQUEST
+
+    # 3. Profile PATCH validates phone_number, first_name, last_name, preferred_name, and email
+    profile_client = APIClient()
+    profile_client.force_authenticate(user=signup_auth_setup["admin_a"])
+
+    bad_phone_profile = profile_client.patch(
+        "/api/auth/profile/",
+        {"phone_number": "not-a-phone-99"},
+        format="json",
+    )
+    assert bad_phone_profile.status_code == status.HTTP_400_BAD_REQUEST
+    assert "phone_number" in bad_phone_profile.json()
+
+    bad_fields_profile = profile_client.patch(
+        "/api/auth/profile/",
+        {
+            "first_name": "123Invalid",
+            "last_name": "",
+            "preferred_name": "12345",
+            "email": signup_auth_setup["mod_a"].email,
+            "phone_number": "123456789012345678",
+        },
+        format="json",
+    )
+    assert bad_fields_profile.status_code == status.HTTP_400_BAD_REQUEST
+    bad_profile_json = bad_fields_profile.json()
+    for field in ["first_name", "last_name", "preferred_name", "email", "phone_number"]:
+        assert field in bad_profile_json, f"Expected profile error on {field}: {bad_profile_json}"
+
+    valid_profile = profile_client.patch(
+        "/api/auth/profile/",
+        {
+            "first_name": "Arthur",
+            "last_name": "Pendelton",
+            "preferred_name": "Dean Arthur",
+            "phone_number": "+1 (555) 234-5678",
+        },
+        format="json",
+    )
+    assert valid_profile.status_code == status.HTTP_200_OK
+    assert valid_profile.json()["phone_number"] == "+1 (555) 234-5678"
+

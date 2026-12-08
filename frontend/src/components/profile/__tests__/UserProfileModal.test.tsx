@@ -126,6 +126,32 @@ describe('UserProfileModal Component', () => {
     });
   });
 
+  it('validates all editable profile fields including phone number before submitting', async () => {
+    renderWithClient(<UserProfileModal isOpen={true} onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('8.39 / 10.00')).toBeInTheDocument();
+      expect(screen.getByLabelText(/first name/i)).toHaveValue('Alex');
+    });
+
+    fireEvent.change(screen.getByLabelText(/first name/i), { target: { value: '123' } });
+    fireEvent.change(screen.getByLabelText(/last name/i), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText(/preferred name/i), { target: { value: '99999' } });
+    fireEvent.change(screen.getByLabelText(/institutional email/i), { target: { value: 'bad-email' } });
+    fireEvent.change(screen.getByLabelText(/phone number/i), { target: { value: '123' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /save profile changes/i }));
+
+    expect(
+      await screen.findByText(/enter a valid phone number containing 7 to 15 digits/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/first name must start with a letter/i)).toBeInTheDocument();
+    expect(screen.getByText(/last name is required\./i)).toBeInTheDocument();
+    expect(screen.getByText(/preferred name must include letters/i)).toBeInTheDocument();
+    expect(screen.getByText(/please enter a valid institutional email address\./i)).toBeInTheDocument();
+    expect(authApi.updateProfile).not.toHaveBeenCalled();
+  });
+
   it('calls onClose when close button is clicked', () => {
     const handleClose = vi.fn();
     renderWithClient(<UserProfileModal isOpen={true} onClose={handleClose} />);

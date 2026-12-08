@@ -272,4 +272,64 @@ describe('Authentication Pages', () => {
     expect(await screen.findByRole('heading', { name: /approval request submitted/i })).toBeInTheDocument();
     expect(screen.getByText(/status: pending/i)).toBeInTheDocument();
   });
+
+  it('validates phone number and all SignUpPage and LoginPage fields client-side', async () => {
+    const { unmount } = render(
+      <BrowserRouter>
+        <AuthProvider>
+          <LoginPage />
+        </AuthProvider>
+      </BrowserRouter>
+    );
+
+    fireEvent.change(screen.getByLabelText(/institutional username or id/i), {
+      target: { value: 'invalid user!' },
+    });
+    fireEvent.change(screen.getByLabelText(/^password/i), {
+      target: { value: '123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
+
+    expect(await screen.findByText(/identifier cannot contain spaces\./i)).toBeInTheDocument();
+    expect(screen.getByText(/password must be at least 6 characters\./i)).toBeInTheDocument();
+    expect(authApi.login).not.toHaveBeenCalled();
+
+    unmount();
+
+    render(
+      <BrowserRouter>
+        <AuthProvider>
+          <SignUpPage />
+        </AuthProvider>
+      </BrowserRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /Alpha University/i })).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/first name/i), { target: { value: 'Alex99' } });
+    fireEvent.change(screen.getByLabelText(/last name/i), { target: { value: 'Rivera' } });
+    fireEvent.change(screen.getByLabelText(/^username/i), { target: { value: 'alex_rivera' } });
+    fireEvent.change(screen.getByLabelText(/institutional email/i), {
+      target: { value: 'alex@alpha.edu' },
+    });
+    fireEvent.change(screen.getByLabelText(/phone number/i), { target: { value: 'abc12' } });
+    fireEvent.change(screen.getByLabelText(/^password$/i), {
+      target: { value: 'StrongPassword123!' },
+    });
+    fireEvent.change(screen.getByLabelText(/confirm password/i), {
+      target: { value: 'StrongPassword123!' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /create account/i }));
+
+    expect(
+      await screen.findByText(/phone number may only contain digits, spaces, \(\), \., -, and an optional leading \+\./i)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/first name must start with a letter/i)
+    ).toBeInTheDocument();
+    expect(authApi.register).not.toHaveBeenCalled();
+  });
 });

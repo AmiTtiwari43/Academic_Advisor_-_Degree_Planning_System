@@ -14,6 +14,11 @@ import { authApi } from '../../api/auth';
 import { useAuth } from '../../context/AuthContext';
 import { Badge } from '../Badge/Badge';
 import { UserProfileData } from '../../types';
+import {
+  extractApiError,
+  ProfileFieldErrors,
+  validateProfileFields,
+} from '../../utils/validation';
 import styles from './UserProfileModal.module.css';
 
 export interface UserProfileModalProps {
@@ -30,6 +35,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
   const [preferredName, setPreferredName] = useState('');
   const [email, setEmail] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<ProfileFieldErrors>({});
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -61,6 +67,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
   // Clear messages on modal open
   useEffect(() => {
     if (isOpen) {
+      setFieldErrors({});
       setSuccessMessage(null);
       setErrorMessage(null);
     }
@@ -81,37 +88,58 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
   const updateMutation = useMutation({
     mutationFn: (data: Partial<UserProfileData>) => authApi.updateProfile(data),
     onSuccess: async () => {
+      setFieldErrors({});
       setSuccessMessage('Profile information successfully updated.');
       setErrorMessage(null);
       await queryClient.invalidateQueries();
       await refreshUser();
     },
     onError: (err: unknown) => {
-      const axiosErr = err as { response?: { data?: { detail?: string; error?: string } } };
-      setErrorMessage(
-        axiosErr?.response?.data?.detail ||
-        axiosErr?.response?.data?.error ||
+      const { message, fieldErrors: serverErrors } = extractApiError(
+        err,
         'Failed to save profile changes. Please try again.'
       );
+      setFieldErrors((prev) => ({
+        ...prev,
+        ...(serverErrors.first_name ? { firstName: serverErrors.first_name } : {}),
+        ...(serverErrors.last_name ? { lastName: serverErrors.last_name } : {}),
+        ...(serverErrors.preferred_name ? { preferredName: serverErrors.preferred_name } : {}),
+        ...(serverErrors.email ? { email: serverErrors.email } : {}),
+        ...(serverErrors.phone_number ? { phoneNumber: serverErrors.phone_number } : {}),
+      }));
+      setErrorMessage(message);
       setSuccessMessage(null);
     },
   });
 
   if (!isOpen) return null;
 
+  const clearFieldError = (field: keyof ProfileFieldErrors) => {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
   const handleFirstNameChange = (val: string) => {
+    clearFieldError('firstName');
     const oldFull = `${firstName} ${lastName}`.trim();
     setFirstName(val);
     if (!preferredName || preferredName === oldFull || preferredName === firstName) {
       setPreferredName(`${val} ${lastName}`.trim());
+      clearFieldError('preferredName');
     }
   };
 
   const handleLastNameChange = (val: string) => {
+    clearFieldError('lastName');
     const oldFull = `${firstName} ${lastName}`.trim();
     setLastName(val);
     if (!preferredName || preferredName === oldFull || preferredName === lastName) {
       setPreferredName(`${firstName} ${val}`.trim());
+      clearFieldError('preferredName');
     }
   };
 
@@ -133,6 +161,19 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
     e.preventDefault();
     setSuccessMessage(null);
     setErrorMessage(null);
+
+    const errs = validateProfileFields({
+      firstName,
+      lastName,
+      preferredName,
+      email,
+      phoneNumber,
+    });
+    setFieldErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      setErrorMessage('Please fix the highlighted fields before saving.');
+      return;
+    }
 
     updateMutation.mutate({
       first_name: firstName.trim(),
@@ -192,7 +233,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSave} className={styles.body}>
+        <form onSubmit={handleSave} className={styles.body} noValidate>
           {successMessage && (
             <div className={styles.alertSuccess} role="status">
               <CheckCircle2 size={16} />
@@ -269,12 +310,16 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
                 <input
                   id="prof-first-name"
                   type="text"
-                  className={styles.input}
+                  className={`${styles.input} ${fieldErrors.firstName ? styles.inputError : ''}`}
                   value={firstName}
                   onChange={(e) => handleFirstNameChange(e.target.value)}
                   placeholder="First name"
+                  aria-invalid={Boolean(fieldErrors.firstName)}
                   disabled={isLoading || updateMutation.isPending}
                 />
+                {fieldErrors.firstName && (
+                  <span className={styles.fieldError}>{fieldErrors.firstName}</span>
+                )}
               </div>
 
               <div className={styles.formGroup}>
@@ -284,12 +329,16 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
                 <input
                   id="prof-last-name"
                   type="text"
-                  className={styles.input}
+                  className={`${styles.input} ${fieldErrors.lastName ? styles.inputError : ''}`}
                   value={lastName}
                   onChange={(e) => handleLastNameChange(e.target.value)}
                   placeholder="Last name"
+                  aria-invalid={Boolean(fieldErrors.lastName)}
                   disabled={isLoading || updateMutation.isPending}
                 />
+                {fieldErrors.lastName && (
+                  <span className={styles.fieldError}>{fieldErrors.lastName}</span>
+                )}
               </div>
 
               <div className={`${styles.formGroup} ${styles.inputFull}`}>
@@ -299,12 +348,19 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
                 <input
                   id="prof-pref-name"
                   type="text"
-                  className={styles.input}
+                  className={`${styles.input} ${fieldErrors.preferredName ? styles.inputError : ''}`}
                   value={preferredName}
-                  onChange={(e) => setPreferredName(e.target.value)}
+                  onChange={(e) => {
+                    setPreferredName(e.target.value);
+                    clearFieldError('preferredName');
+                  }}
                   placeholder="e.g. Alex (optional; automatically syncs with First & Last name)"
+                  aria-invalid={Boolean(fieldErrors.preferredName)}
                   disabled={isLoading || updateMutation.isPending}
                 />
+                {fieldErrors.preferredName && (
+                  <span className={styles.fieldError}>{fieldErrors.preferredName}</span>
+                )}
               </div>
 
               <div className={styles.formGroup}>
@@ -314,12 +370,19 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
                 <input
                   id="prof-email"
                   type="email"
-                  className={styles.input}
+                  className={`${styles.input} ${fieldErrors.email ? styles.inputError : ''}`}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    clearFieldError('email');
+                  }}
                   placeholder="student@university.edu"
+                  aria-invalid={Boolean(fieldErrors.email)}
                   disabled={isLoading || updateMutation.isPending}
                 />
+                {fieldErrors.email && (
+                  <span className={styles.fieldError}>{fieldErrors.email}</span>
+                )}
               </div>
 
               <div className={styles.formGroup}>
@@ -329,12 +392,19 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
                 <input
                   id="prof-phone"
                   type="tel"
-                  className={styles.input}
+                  className={`${styles.input} ${fieldErrors.phoneNumber ? styles.inputError : ''}`}
                   value={phoneNumber}
-                  onChange={(e) => setPhoneNumber(e.target.value)}
+                  onChange={(e) => {
+                    setPhoneNumber(e.target.value);
+                    clearFieldError('phoneNumber');
+                  }}
                   placeholder="+1 (555) 000-0000"
+                  aria-invalid={Boolean(fieldErrors.phoneNumber)}
                   disabled={isLoading || updateMutation.isPending}
                 />
+                {fieldErrors.phoneNumber && (
+                  <span className={styles.fieldError}>{fieldErrors.phoneNumber}</span>
+                )}
               </div>
             </div>
           </div>

@@ -4,6 +4,15 @@ import { authApi } from '../api/auth';
 import { Button, Input, Select } from '../components';
 import { useAuth } from '../context/AuthContext';
 import { InstitutionSummary, Role, SignUpRequestItem } from '../types';
+import {
+  extractApiError,
+  validateEmail,
+  validatePersonName,
+  validatePhoneNumber,
+  validateRegistrationNumber,
+  validateSignUpPassword,
+  validateUsername,
+} from '../utils/validation';
 import styles from './LoginPage.module.css';
 
 type SignUpRoleOption = Exclude<Role, 'ADMIN'>;
@@ -14,14 +23,22 @@ interface FieldErrors {
   username?: string;
   email?: string;
   institutionId?: string;
+  role?: string;
   registrationNumber?: string;
+  phoneNumber?: string;
   password?: string;
   confirmPassword?: string;
+  notes?: string;
 }
 
-const USERNAME_REGEX = /^[A-Za-z0-9._-]{3,150}$/;
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const REG_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
+const ALLOWED_SIGNUP_ROLES: SignUpRoleOption[] = [
+  'STUDENT',
+  'ADVISOR',
+  'MENTOR',
+  'COORDINATOR',
+  'HOD',
+  'MODERATOR',
+];
 
 export const SignUpPage: React.FC = () => {
   const navigate = useNavigate();
@@ -71,33 +88,54 @@ export const SignUpPage: React.FC = () => {
 
   const validateForm = (): FieldErrors => {
     const errs: FieldErrors = {};
-    if (!firstName.trim()) errs.firstName = 'First name is required.';
-    if (!lastName.trim()) errs.lastName = 'Last name is required.';
     if (!institutionId) errs.institutionId = 'Please select an institution.';
-
-    if (!USERNAME_REGEX.test(username.trim())) {
-      errs.username = 'Username must be at least 3 characters (letters, numbers, ., _, -).';
-    }
-    if (!EMAIL_REGEX.test(email.trim())) {
-      errs.email = 'Please enter a valid institutional email address.';
-    }
-    if (registrationNumber.trim() && !REG_ID_REGEX.test(registrationNumber.trim())) {
-      errs.registrationNumber =
-        'Registration ID must be 3-64 characters (letters, numbers, hyphens, underscores).';
+    if (!ALLOWED_SIGNUP_ROLES.includes(role)) {
+      errs.role = 'Please select a valid institutional role.';
     }
 
-    if (password.length < 12) {
-      errs.password = 'Password must be at least 12 characters long.';
-    } else if (/^\d+$/.test(password)) {
-      errs.password = 'Password cannot be entirely numeric.';
-    } else if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/\d/.test(password)) {
-      errs.password = 'Password must include uppercase, lowercase, and numeric characters.';
+    const firstErr = validatePersonName(firstName, 'First name');
+    if (firstErr) errs.firstName = firstErr;
+
+    const lastErr = validatePersonName(lastName, 'Last name');
+    if (lastErr) errs.lastName = lastErr;
+
+    const userErr = validateUsername(username);
+    if (userErr) errs.username = userErr;
+
+    const emailErr = validateEmail(email);
+    if (emailErr) errs.email = emailErr;
+
+    if (role === 'STUDENT') {
+      const regErr = validateRegistrationNumber(registrationNumber);
+      if (regErr) errs.registrationNumber = regErr;
     }
 
-    if (confirmPassword !== password) {
+    const phoneErr = validatePhoneNumber(phoneNumber);
+    if (phoneErr) errs.phoneNumber = phoneErr;
+
+    const passErr = validateSignUpPassword(password);
+    if (passErr) errs.password = passErr;
+
+    if (!confirmPassword) {
+      errs.confirmPassword = 'Please confirm your password.';
+    } else if (confirmPassword !== password) {
       errs.confirmPassword = 'Passwords do not match.';
     }
+
+    if (requiresAdminApproval && notes.trim().length > 500) {
+      errs.notes = 'Justification notes cannot exceed 500 characters.';
+    }
+
     return errs;
+  };
+
+  const clearFieldError = (field: keyof FieldErrors) => {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -134,19 +172,29 @@ export const SignUpPage: React.FC = () => {
         navigate('/dashboard');
       }
     } catch (err: unknown) {
-      const payload =
-        err && typeof err === 'object' && 'payload' in err
-          ? (err as { payload: Record<string, unknown> }).payload
-          : null;
-      if (payload) {
-        const msg =
-          (typeof payload.detail === 'string' && payload.detail) ||
-          (typeof payload.message === 'string' && payload.message) ||
-          Object.values(payload).flat().join(' ');
-        setFormError(msg || 'Registration failed. Please check your details.');
-      } else {
-        setFormError('Registration failed. Please verify your details.');
-      }
+      const { message, fieldErrors: serverErrors } = extractApiError(
+        err,
+        'Registration failed. Please verify your details.'
+      );
+      setFieldErrors((prev) => ({
+        ...prev,
+        ...(serverErrors.first_name ? { firstName: serverErrors.first_name } : {}),
+        ...(serverErrors.last_name ? { lastName: serverErrors.last_name } : {}),
+        ...(serverErrors.username ? { username: serverErrors.username } : {}),
+        ...(serverErrors.email ? { email: serverErrors.email } : {}),
+        ...(serverErrors.institution_id ? { institutionId: serverErrors.institution_id } : {}),
+        ...(serverErrors.role ? { role: serverErrors.role } : {}),
+        ...(serverErrors.registration_number
+          ? { registrationNumber: serverErrors.registration_number }
+          : {}),
+        ...(serverErrors.phone_number ? { phoneNumber: serverErrors.phone_number } : {}),
+        ...(serverErrors.password ? { password: serverErrors.password } : {}),
+        ...(serverErrors.confirm_password
+          ? { confirmPassword: serverErrors.confirm_password }
+          : {}),
+        ...(serverErrors.notes ? { notes: serverErrors.notes } : {}),
+      }));
+      setFormError(message);
     } finally {
       setIsSubmitting(false);
     }
@@ -248,7 +296,10 @@ export const SignUpPage: React.FC = () => {
             id="signup-role"
             label="Institutional Role"
             value={role}
-            onChange={(e) => setRole(e.target.value as SignUpRoleOption)}
+            onChange={(e) => {
+              setRole(e.target.value as SignUpRoleOption);
+              clearFieldError('role');
+            }}
             options={[
               { value: 'STUDENT', label: 'Student (Immediate Access)' },
               { value: 'ADVISOR', label: 'Faculty Advisor' },
@@ -257,6 +308,7 @@ export const SignUpPage: React.FC = () => {
               { value: 'HOD', label: 'Head of Department (Requires Admin Approval)' },
               { value: 'MODERATOR', label: 'Moderator (Requires Admin Approval)' },
             ]}
+            errorMessage={fieldErrors.role}
             disabled={isSubmitting}
           />
 
@@ -265,7 +317,10 @@ export const SignUpPage: React.FC = () => {
               id="signup-first-name"
               label="First Name"
               value={firstName}
-              onChange={(e) => setFirstName(e.target.value)}
+              onChange={(e) => {
+                setFirstName(e.target.value);
+                clearFieldError('firstName');
+              }}
               placeholder="Alex"
               errorMessage={fieldErrors.firstName}
               required
@@ -275,7 +330,10 @@ export const SignUpPage: React.FC = () => {
               id="signup-last-name"
               label="Last Name"
               value={lastName}
-              onChange={(e) => setLastName(e.target.value)}
+              onChange={(e) => {
+                setLastName(e.target.value);
+                clearFieldError('lastName');
+              }}
               placeholder="Rivera"
               errorMessage={fieldErrors.lastName}
               required
@@ -287,7 +345,10 @@ export const SignUpPage: React.FC = () => {
             id="signup-username"
             label="Username"
             value={username}
-            onChange={(e) => setUsername(e.target.value)}
+            onChange={(e) => {
+              setUsername(e.target.value);
+              clearFieldError('username');
+            }}
             placeholder="e.g. alex_rivera"
             errorMessage={fieldErrors.username}
             required
@@ -300,7 +361,10 @@ export const SignUpPage: React.FC = () => {
             label="Institutional Email"
             type="email"
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              clearFieldError('email');
+            }}
             placeholder="e.g. alex.rivera@agu.edu"
             errorMessage={fieldErrors.email}
             required
@@ -313,7 +377,10 @@ export const SignUpPage: React.FC = () => {
               id="signup-registration-number"
               label="University Registration ID"
               value={registrationNumber}
-              onChange={(e) => setRegistrationNumber(e.target.value.toUpperCase())}
+              onChange={(e) => {
+                setRegistrationNumber(e.target.value.toUpperCase());
+                clearFieldError('registrationNumber');
+              }}
               placeholder="e.g. STU-2026-0105"
               helperText="Enter the registration ID issued by your university (or leave blank to auto-assign). You can sign in directly with this ID."
               errorMessage={fieldErrors.registrationNumber}
@@ -326,9 +393,15 @@ export const SignUpPage: React.FC = () => {
             label="Phone Number (Optional)"
             type="tel"
             value={phoneNumber}
-            onChange={(e) => setPhoneNumber(e.target.value)}
-            placeholder="+1-555-0142"
+            onChange={(e) => {
+              setPhoneNumber(e.target.value);
+              clearFieldError('phoneNumber');
+            }}
+            placeholder="+1 (555) 014-2000"
+            helperText="7-15 digits; may include +, spaces, hyphens, or parentheses."
+            errorMessage={fieldErrors.phoneNumber}
             disabled={isSubmitting}
+            autoComplete="tel"
           />
 
           <Input
@@ -336,7 +409,10 @@ export const SignUpPage: React.FC = () => {
             label="Password"
             type="password"
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              clearFieldError('password');
+            }}
             placeholder="Minimum 12 characters"
             helperText="At least 12 characters including uppercase, lowercase, and a number."
             errorMessage={fieldErrors.password}
@@ -350,7 +426,10 @@ export const SignUpPage: React.FC = () => {
             label="Confirm Password"
             type="password"
             value={confirmPassword}
-            onChange={(e) => setConfirmPassword(e.target.value)}
+            onChange={(e) => {
+              setConfirmPassword(e.target.value);
+              clearFieldError('confirmPassword');
+            }}
             placeholder="Re-enter password"
             errorMessage={fieldErrors.confirmPassword}
             required
@@ -363,8 +442,13 @@ export const SignUpPage: React.FC = () => {
               id="signup-notes"
               label="Department / Justification Notes"
               value={notes}
-              onChange={(e) => setNotes(e.target.value)}
+              onChange={(e) => {
+                setNotes(e.target.value);
+                clearFieldError('notes');
+              }}
               placeholder="e.g. Incoming HOD for Computer Science"
+              helperText="Optional context for Administrator review (up to 500 characters)."
+              errorMessage={fieldErrors.notes}
               disabled={isSubmitting}
             />
           )}

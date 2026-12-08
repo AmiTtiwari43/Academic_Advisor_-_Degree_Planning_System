@@ -22,6 +22,12 @@ from accounts.models import (
     SignUpRequestStatus,
     UserProfile,
 )
+from accounts.validators import (
+    validate_email_address,
+    validate_person_name,
+    validate_phone_number,
+    validate_preferred_name,
+)
 from institutions.models import Institution
 
 APPROVAL_REQUIRED_SIGNUP_ROLES = {Role.MODERATOR, Role.HOD}
@@ -199,20 +205,23 @@ def update_user_profile(
     """
     profile, _ = UserProfile.objects.get_or_create(user=user)
     if phone_number is not None:
-        profile.phone_number = phone_number.strip()
+        profile.phone_number = validate_phone_number(phone_number)
     if preferred_name is not None:
-        profile.preferred_name = preferred_name.strip()
+        profile.preferred_name = validate_preferred_name(preferred_name)
     profile.save()
 
     user_updated_fields = []
     if first_name is not None:
-        user.first_name = first_name.strip()
+        user.first_name = validate_person_name(first_name, "First name")
         user_updated_fields.append("first_name")
     if last_name is not None:
-        user.last_name = last_name.strip()
+        user.last_name = validate_person_name(last_name, "Last name")
         user_updated_fields.append("last_name")
-    if email is not None and email.strip():
-        user.email = email.strip()
+    if email is not None:
+        clean_email = validate_email_address(email)
+        if User.objects.filter(email__iexact=clean_email).exclude(pk=user.pk).exists():
+            raise ValidationError("An account with this institutional email already exists.")
+        user.email = clean_email
         user_updated_fields.append("email")
     if user_updated_fields:
         user.save(update_fields=user_updated_fields)

@@ -1,4 +1,7 @@
+import re
+
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from accounts.models import (
@@ -8,26 +11,42 @@ from accounts.models import (
     SignUpRequest,
     UserProfile,
 )
+from accounts.validators import (
+    validate_email_address,
+    validate_login_identifier,
+    validate_person_name,
+    validate_phone_number,
+    validate_preferred_name,
+    validate_registration_number,
+    validate_username_identifier,
+)
+
+
+def _run_validator(validator, value, *args):
+    try:
+        return validator(value, *args)
+    except DjangoValidationError as exc:
+        raise serializers.ValidationError(exc.messages) from exc
 
 
 class LoginSerializer(serializers.Serializer):
     username = serializers.CharField(required=False, allow_blank=False)
     identifier = serializers.CharField(required=False, allow_blank=False)
     registration_number = serializers.CharField(required=False, allow_blank=False)
-    password = serializers.CharField(required=True, write_only=True)
+    password = serializers.CharField(required=True, write_only=True, allow_blank=False)
 
     def validate(self, attrs):
-        ident = (
+        raw_ident = (
             attrs.get("username")
             or attrs.get("identifier")
             or attrs.get("registration_number")
             or ""
-        ).strip()
-        if not ident:
-            raise serializers.ValidationError(
-                {"username": "Username, email, or university registration ID is required."}
-            )
-        attrs["username"] = ident
+        )
+        cleaned = _run_validator(validate_login_identifier, raw_ident)
+        password = attrs.get("password") or ""
+        if not password.strip():
+            raise serializers.ValidationError({"password": "Password is required."})
+        attrs["username"] = cleaned
         return attrs
 
 
@@ -59,6 +78,45 @@ class SignUpSerializer(serializers.Serializer):
     notes = serializers.CharField(
         required=False, allow_blank=True, default="", max_length=500
     )
+
+    def validate_username(self, value: str) -> str:
+        return _run_validator(validate_username_identifier, value)
+
+    def validate_email(self, value: str) -> str:
+        return _run_validator(validate_email_address, value)
+
+    def validate_first_name(self, value: str) -> str:
+        return _run_validator(validate_person_name, value, "First name")
+
+    def validate_last_name(self, value: str) -> str:
+        return _run_validator(validate_person_name, value, "Last name")
+
+    def validate_registration_number(self, value: str) -> str:
+        return _run_validator(validate_registration_number, value)
+
+    def validate_phone_number(self, value: str) -> str:
+        return _run_validator(validate_phone_number, value)
+
+    def validate_password(self, value: str) -> str:
+        if len(value) < 12:
+            raise serializers.ValidationError("Password must be at least 12 characters long.")
+        if value.isdigit():
+            raise serializers.ValidationError("Password cannot be entirely numeric.")
+        if (
+            not re.search(r"[A-Z]", value)
+            or not re.search(r"[a-z]", value)
+            or not re.search(r"\d", value)
+        ):
+            raise serializers.ValidationError(
+                "Password must include uppercase, lowercase, and numeric characters."
+            )
+        return value
+
+    def validate_notes(self, value: str) -> str:
+        cleaned = (value or "").strip()
+        if len(cleaned) > 500:
+            raise serializers.ValidationError("Justification notes cannot exceed 500 characters.")
+        return cleaned
 
     def validate(self, attrs):
         if attrs.get("password") != attrs.get("confirm_password"):
@@ -189,6 +247,27 @@ class UserProfileSerializer(serializers.ModelSerializer):
         except Exception:
             pass
         return summary
+
+    def validate_phone_number(self, value: str) -> str:
+        return _run_validator(validate_phone_number, value)
+
+    def validate_preferred_name(self, value: str) -> str:
+        return _run_validator(validate_preferred_name, value)
+
+    def validate_first_name(self, value: str) -> str:
+        return _run_validator(validate_person_name, value, "First name")
+
+    def validate_last_name(self, value: str) -> str:
+        return _run_validator(validate_person_name, value, "Last name")
+
+    def validate_email(self, value: str) -> str:
+        clean_email = _run_validator(validate_email_address, value)
+        qs = User.objects.filter(email__iexact=clean_email)
+        if self.instance and self.instance.user_id:
+            qs = qs.exclude(pk=self.instance.user_id)
+        if qs.exists():
+            raise serializers.ValidationError("An account with this institutional email already exists.")
+        return clean_email
 
     def to_representation(self, instance: UserProfile) -> dict:
         ret = super().to_representation(instance)

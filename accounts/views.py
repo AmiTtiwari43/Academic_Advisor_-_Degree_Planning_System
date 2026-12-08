@@ -363,14 +363,20 @@ class UserProfileView(APIView):
         serializer = UserProfileSerializer(profile, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         val = serializer.validated_data
-        updated_profile = update_user_profile(
-            user=request.user,
-            phone_number=val.get("phone_number"),
-            preferred_name=val.get("preferred_name"),
-            first_name=val.get("first_name"),
-            last_name=val.get("last_name"),
-            email=val.get("email"),
-        )
+        try:
+            updated_profile = update_user_profile(
+                user=request.user,
+                phone_number=val.get("phone_number"),
+                preferred_name=val.get("preferred_name"),
+                first_name=val.get("first_name"),
+                last_name=val.get("last_name"),
+                email=val.get("email"),
+            )
+        except ValidationError as exc:
+            return Response(
+                {"detail": " ".join(exc.messages) if hasattr(exc, "messages") else str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         request.user.refresh_from_db()
         return Response(UserProfileSerializer(updated_profile).data, status=status.HTTP_200_OK)
 

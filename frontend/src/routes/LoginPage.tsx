@@ -2,6 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Button, Input } from '../components';
+import {
+  extractApiError,
+  validateLoginIdentifier,
+  validateLoginPassword,
+} from '../utils/validation';
 import styles from './LoginPage.module.css';
 
 const ROLE_SHORTCUTS = [
@@ -31,26 +36,13 @@ export const LoginPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = username.trim();
-    let hasValidationError = false;
-    setUsernameError(null);
-    setPasswordError(null);
+    const idErr = validateLoginIdentifier(username);
+    const pwErr = validateLoginPassword(password);
+    setUsernameError(idErr);
+    setPasswordError(pwErr);
 
-    if (!trimmed) {
-      setUsernameError('Username, institutional email, or registration ID is required.');
-      hasValidationError = true;
-    } else if (trimmed.length < 3) {
-      setUsernameError('Identifier must be at least 3 characters.');
-      hasValidationError = true;
-    }
-
-    if (!password) {
-      setPasswordError('Password is required.');
-      hasValidationError = true;
-    }
-
-    if (hasValidationError) {
-      setError('Please provide both username and password.');
+    if (idErr || pwErr) {
+      setError('Please fix the highlighted sign-in fields.');
       return;
     }
 
@@ -58,15 +50,20 @@ export const LoginPage: React.FC = () => {
     setIsSubmitting(true);
 
     try {
-      await login({ username: trimmed, password });
+      await login({ username: username.trim(), password });
       navigate('/dashboard');
     } catch (err: unknown) {
-      const errorMsg =
-        err && typeof err === 'object' && 'payload' in err
-          ? (err as { payload: { detail?: string; message?: string } }).payload.detail ||
-            (err as { payload: { detail?: string; message?: string } }).payload.message
-          : 'Invalid credentials. Please verify your username and password.';
-      setError(errorMsg || 'Authentication failed. Please check your credentials.');
+      const { message, fieldErrors } = extractApiError(
+        err,
+        'Invalid credentials. Please verify your username and password.'
+      );
+      if (fieldErrors.username || fieldErrors.identifier) {
+        setUsernameError(fieldErrors.username || fieldErrors.identifier);
+      }
+      if (fieldErrors.password) {
+        setPasswordError(fieldErrors.password);
+      }
+      setError(message);
     } finally {
       setIsSubmitting(false);
     }
