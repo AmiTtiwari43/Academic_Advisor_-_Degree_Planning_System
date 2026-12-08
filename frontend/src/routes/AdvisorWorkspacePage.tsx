@@ -19,6 +19,7 @@ import {
 } from '../components/advising/ReviewDecisionDialog';
 import { OverrideModal } from '../components/advising/OverrideModal';
 import { ReviewAuditTimeline } from '../components/advising/ReviewAuditTimeline';
+import { MentorSessionsAndGuidancePanel } from '../components/advising/MentorSessionsAndGuidancePanel';
 import { Badge } from '../components/Badge/Badge';
 import styles from './AdvisorWorkspacePage.module.css';
 
@@ -503,6 +504,9 @@ export const AdvisorWorkspacePage: React.FC = () => {
         onConfirm={handleOverrideConfirm}
         isLoading={isActionSubmitting}
       />
+
+      {/* Advising Sessions & Course Guidance */}
+      <MentorSessionsAndGuidancePanel />
     </div>
   );
 };

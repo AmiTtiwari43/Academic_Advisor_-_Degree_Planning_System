@@ -2,9 +2,12 @@ import uuid
 
 from django.core.exceptions import ValidationError
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import permissions, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -18,13 +21,20 @@ from accounts.permissions import (
     get_user_roles_for_institution,
 )
 from advising.models import (
+    AdvisingSession,
+    AdvisingSessionStatus,
     CurriculumRectification,
     CurriculumRectificationStatus,
+    MentorCourseGuidance,
     RiskAcknowledgment,
 )
 from advising.serializers import (
+    AdvisingSessionAcceptSerializer,
+    AdvisingSessionCompleteSerializer,
+    AdvisingSessionSerializer,
     CurriculumRectificationSerializer,
     InstitutionRiskSummarySerializer,
+    MentorCourseGuidanceSerializer,
     RiskAcknowledgmentSerializer,
     RiskEvaluationResultSerializer,
 )
@@ -355,3 +365,429 @@ class CurriculumRectificationViewSet(viewsets.ModelViewSet):
                 "Only HODs, Coordinators, or Administrators can delete curriculum rectifications."
             )
         instance.delete()
+
+
+class MentorCourseGuidanceViewSet(viewsets.ModelViewSet):
+    """
+    Mentor/Advisor CRUD for sharing structured course guidance with assigned students.
+    Students may view their guidance and acknowledge receipt.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = MentorCourseGuidanceSerializer
+    queryset = MentorCourseGuidance.objects.all()
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False) or not self.request.user.is_authenticated:
+            return MentorCourseGuidance.objects.none()
+
+        institution = _get_active_institution(self.request)
+        roles = get_user_roles_for_institution(self.request.user, institution)
+
+        qs = MentorCourseGuidance.objects.filter(institution=institution).select_related(
+            "student_record__student",
+            "student_record__student__profile",
+            "student_record__programme",
+            "mentor",
+            "mentor__profile",
+            "target_term",
+        )
+
+        student_record_id = self.request.query_params.get("student_record")
+        if student_record_id:
+            qs = qs.filter(student_record_id=student_record_id)
+
+        if self.request.user.is_superuser or any(r in roles for r in MODERATOR_ROLES):
+            return qs
+
+        if any(r in roles for r in MENTOR_ROLES):
+            advisee_ids = AdvisorAssignment.objects.filter(
+                institution=institution,
+                advisor__user=self.request.user,
+                is_active=True,
+            ).values_list("student__user_id", flat=True)
+            return qs.filter(student_record__student_id__in=advisee_ids) | qs.filter(
+                mentor=self.request.user
+            )
+
+        if Role.STUDENT in roles:
+            return qs.filter(student_record__student=self.request.user)
+
+        return MentorCourseGuidance.objects.none()
+
+    def _can_guide_student(self, user, institution, student_record: StudentRecord) -> bool:
+        if user.is_superuser:
+            return True
+        roles = get_user_roles_for_institution(user, institution)
+        if any(r in roles for r in MODERATOR_ROLES):
+            return True
+        if any(r in roles for r in MENTOR_ROLES):
+            return AdvisorAssignment.objects.filter(
+                institution=institution,
+                advisor__user=user,
+                student__user=student_record.student,
+                is_active=True,
+            ).exists()
+        return False
+
+    def perform_create(self, serializer: MentorCourseGuidanceSerializer) -> None:
+        institution = _get_active_institution(self.request)
+        student_record = serializer.validated_data["student_record"]
+        if student_record.institution_id != institution.id:
+            raise PermissionDenied("Student record does not belong to this institution.")
+        if not self._can_guide_student(self.request.user, institution, student_record):
+            raise PermissionDenied(
+                "Only the student's assigned mentor/advisor or academic governance can provide course guidance."
+            )
+        guidance = serializer.save(institution=institution, mentor=self.request.user)
+        try:
+            from notifications.services import notify_mentor_course_guidance
+
+            notify_mentor_course_guidance(guidance)
+        except Exception:
+            pass
+
+    def perform_update(self, serializer: MentorCourseGuidanceSerializer) -> None:
+        instance = serializer.instance
+        user = self.request.user
+        is_author_or_mod = (
+            user.is_superuser
+            or instance.mentor_id == user.id
+            or any(r in get_user_roles_for_institution(user, instance.institution) for r in MODERATOR_ROLES)
+        )
+        if not is_author_or_mod:
+            if instance.student_record.student_id != user.id:
+                raise PermissionDenied("You do not have permission to update this guidance.")
+            allowed = {"is_acknowledged"}
+            if any(k not in allowed for k in serializer.validated_data.keys()):
+                raise PermissionDenied("Students may only acknowledge mentor guidance.")
+        serializer.save()
+
+    def perform_destroy(self, instance: MentorCourseGuidance) -> None:
+        user = self.request.user
+        if not (
+            user.is_superuser
+            or instance.mentor_id == user.id
+            or any(r in get_user_roles_for_institution(user, instance.institution) for r in MODERATOR_ROLES)
+        ):
+            raise PermissionDenied("Only the authoring mentor or governance may delete guidance.")
+        instance.delete()
+
+
+class AdvisingSessionViewSet(viewsets.ModelViewSet):
+    """
+    End-to-end student <-> mentor advising sessions:
+    1. Student applies for session (with purpose & selected subjects) -> notifies assigned mentor.
+    2. Mentor accepts session with scheduled_time & room_number -> notifies student.
+    3. Mentor completes session with feedback & ACCEPTED/REJECTED per selected subject -> notifies student.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = AdvisingSessionSerializer
+    queryset = AdvisingSession.objects.all()
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False) or not self.request.user.is_authenticated:
+            return AdvisingSession.objects.none()
+
+        institution = _get_active_institution(self.request)
+        roles = get_user_roles_for_institution(self.request.user, institution)
+
+        qs = AdvisingSession.objects.filter(institution=institution).select_related(
+            "student_record__student",
+            "student_record__student__profile",
+            "student_record__programme",
+            "mentor",
+            "mentor__profile",
+            "plan",
+        )
+
+        student_record_id = self.request.query_params.get("student_record")
+        if student_record_id:
+            qs = qs.filter(student_record_id=student_record_id)
+
+        status_filter = self.request.query_params.get("status")
+        if status_filter:
+            qs = qs.filter(status=status_filter.upper())
+
+        if self.request.user.is_superuser or any(r in roles for r in MODERATOR_ROLES):
+            return qs
+
+        if any(r in roles for r in MENTOR_ROLES):
+            advisee_ids = AdvisorAssignment.objects.filter(
+                institution=institution,
+                advisor__user=self.request.user,
+                is_active=True,
+            ).values_list("student__user_id", flat=True)
+            return qs.filter(mentor=self.request.user) | qs.filter(
+                student_record__student_id__in=advisee_ids
+            )
+
+        if Role.STUDENT in roles:
+            return qs.filter(student_record__student=self.request.user)
+
+        return AdvisingSession.objects.none()
+
+    def perform_create(self, serializer: AdvisingSessionSerializer) -> None:
+        institution = _get_active_institution(self.request)
+        user = self.request.user
+        roles = get_user_roles_for_institution(user, institution)
+
+        student_record = serializer.validated_data.get("student_record")
+        if student_record is None:
+            student_record = StudentRecord.objects.filter(
+                institution=institution,
+                student=user,
+            ).first()
+            if not student_record:
+                raise DRFValidationError(
+                    {"student_record": "No active student academic record found for your account."}
+                )
+        else:
+            if student_record.institution_id != institution.id:
+                raise PermissionDenied("Student record does not belong to this institution.")
+            if not (
+                user.is_superuser
+                or student_record.student_id == user.id
+                or any(r in roles for r in MODERATOR_ROLES)
+            ):
+                raise PermissionDenied("You cannot apply for a session on behalf of another student.")
+
+        assignment = (
+            AdvisorAssignment.objects.filter(
+                institution=institution,
+                student__user=student_record.student,
+                is_active=True,
+            )
+            .select_related("advisor__user")
+            .first()
+        )
+        if not assignment or not assignment.advisor:
+            raise DRFValidationError(
+                {
+                    "detail": (
+                        "No active mentor is assigned to this student yet. "
+                        "Please ask your HOD to assign a mentor first."
+                    )
+                }
+            )
+
+        plan = serializer.validated_data.get("plan")
+        selected_subjects = list(serializer.validated_data.get("selected_subjects") or [])
+
+        if plan is not None and plan.student_record_id != student_record.id:
+            raise DRFValidationError({"plan": "Selected degree plan does not belong to this student."})
+
+        # If student attached a plan (or has a primary plan) without explicit subjects, pre-populate from plan items
+        if not selected_subjects:
+            target_plan = plan or Plan.objects.filter(student_record=student_record).order_by("-is_primary", "-updated_at").first()
+            if target_plan:
+                if plan is None:
+                    plan = target_plan
+                selected_subjects = [
+                    {
+                        "course_id": str(item.course_id),
+                        "course_code": item.course.code,
+                        "course_title": item.course.title,
+                        "term_code": item.planned_term.code if item.planned_term else "",
+                        "credits": float(item.course.credits),
+                    }
+                    for item in target_plan.items.select_related("course", "planned_term").all()[:20]
+                ]
+
+        session = serializer.save(
+            institution=institution,
+            student_record=student_record,
+            mentor=assignment.advisor.user,
+            plan=plan,
+            selected_subjects=selected_subjects,
+            status=AdvisingSessionStatus.REQUESTED,
+        )
+        try:
+            from notifications.services import notify_advising_session_requested
+
+            notify_advising_session_requested(session)
+        except Exception:
+            pass
+
+    def _can_manage_session(self, user, session: AdvisingSession) -> bool:
+        if user.is_superuser:
+            return True
+        if session.mentor_id == user.id:
+            return True
+        roles = get_user_roles_for_institution(user, session.institution)
+        if any(r in roles for r in MODERATOR_ROLES):
+            return True
+        if any(r in roles for r in MENTOR_ROLES):
+            return AdvisorAssignment.objects.filter(
+                institution=session.institution,
+                advisor__user=user,
+                student__user=session.student_record.student,
+                is_active=True,
+            ).exists()
+        return False
+
+    @action(detail=True, methods=["post"], url_path="accept")
+    def accept(self, request: Request, pk=None) -> Response:
+        session = self.get_object()
+        if not self._can_manage_session(request.user, session):
+            raise PermissionDenied("Only the assigned mentor or academic governance may accept sessions.")
+
+        if session.status in (AdvisingSessionStatus.COMPLETED, AdvisingSessionStatus.CANCELLED):
+            raise DRFValidationError(
+                {"detail": f"Cannot accept a session that is already {session.status}."}
+            )
+
+        payload_ser = AdvisingSessionAcceptSerializer(data=request.data)
+        payload_ser.is_valid(raise_exception=True)
+
+        session.status = AdvisingSessionStatus.ACCEPTED
+        session.scheduled_time = payload_ser.validated_data["scheduled_time"]
+        session.room_number = payload_ser.validated_data["room_number"]
+        session.mentor_note = payload_ser.validated_data.get("mentor_note", "")
+        session.accepted_at = timezone.now()
+        session.save(
+            update_fields=[
+                "status",
+                "scheduled_time",
+                "room_number",
+                "mentor_note",
+                "accepted_at",
+                "updated_at",
+            ]
+        )
+
+        try:
+            from notifications.services import notify_advising_session_accepted
+
+            notify_advising_session_accepted(session)
+        except Exception:
+            pass
+
+        return Response(self.get_serializer(session).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="complete")
+    def complete(self, request: Request, pk=None) -> Response:
+        session = self.get_object()
+        if not self._can_manage_session(request.user, session):
+            raise PermissionDenied("Only the assigned mentor or academic governance may complete sessions.")
+
+        if session.status != AdvisingSessionStatus.ACCEPTED:
+            raise DRFValidationError(
+                {
+                    "detail": (
+                        "Session must be accepted and scheduled with a time and room number before completion."
+                    )
+                }
+            )
+
+        payload_ser = AdvisingSessionCompleteSerializer(data=request.data)
+        payload_ser.is_valid(raise_exception=True)
+
+        mentor_feedback = payload_ser.validated_data["mentor_feedback"]
+        raw_decisions = list(payload_ser.validated_data.get("subject_decisions") or [])
+        fallback_decision = payload_ser.validated_data.get("overall_decision")
+
+        selected = list(session.selected_subjects or [])
+        decision_by_code = {
+            str(d["course_code"]).strip().upper(): d for d in raw_decisions
+        }
+
+        final_decisions: list[dict] = []
+        if selected:
+            for subj in selected:
+                code = str(subj.get("course_code") or "").strip().upper()
+                matched = decision_by_code.get(code)
+                if matched:
+                    final_decisions.append(
+                        {
+                            "course_id": matched.get("course_id") or subj.get("course_id", ""),
+                            "course_code": code,
+                            "course_title": matched.get("course_title") or subj.get("course_title", ""),
+                            "term_code": matched.get("term_code") or subj.get("term_code", ""),
+                            "decision": matched["decision"],
+                            "comment": matched.get("comment", ""),
+                        }
+                    )
+                elif fallback_decision:
+                    final_decisions.append(
+                        {
+                            "course_id": subj.get("course_id", ""),
+                            "course_code": code,
+                            "course_title": subj.get("course_title", ""),
+                            "term_code": subj.get("term_code", ""),
+                            "decision": fallback_decision,
+                            "comment": "",
+                        }
+                    )
+                else:
+                    raise DRFValidationError(
+                        {
+                            "subject_decisions": (
+                                f"Please accept or reject every selected subject (missing decision for {code})."
+                            )
+                        }
+                    )
+        else:
+            # No subjects were originally attached on session; use submitted decisions if provided
+            final_decisions = [
+                {
+                    "course_id": d.get("course_id", ""),
+                    "course_code": str(d["course_code"]).strip().upper(),
+                    "course_title": d.get("course_title", ""),
+                    "term_code": d.get("term_code", ""),
+                    "decision": d["decision"],
+                    "comment": d.get("comment", ""),
+                }
+                for d in raw_decisions
+            ]
+
+        if final_decisions:
+            acc_count = sum(1 for d in final_decisions if d["decision"] == "ACCEPTED")
+            rej_count = sum(1 for d in final_decisions if d["decision"] == "REJECTED")
+            if acc_count > 0 and rej_count == 0:
+                overall = "ACCEPTED"
+            elif rej_count > 0 and acc_count == 0:
+                overall = "REJECTED"
+            else:
+                overall = "PARTIAL"
+        else:
+            overall = fallback_decision or "ACCEPTED"
+
+        session.status = AdvisingSessionStatus.COMPLETED
+        session.mentor_feedback = mentor_feedback
+        session.subject_decisions = final_decisions
+        session.overall_subjects_decision = overall
+        session.completed_at = timezone.now()
+        session.save(
+            update_fields=[
+                "status",
+                "mentor_feedback",
+                "subject_decisions",
+                "overall_subjects_decision",
+                "completed_at",
+                "updated_at",
+            ]
+        )
+
+        try:
+            from notifications.services import notify_advising_session_completed
+
+            notify_advising_session_completed(session)
+        except Exception:
+            pass
+
+        return Response(self.get_serializer(session).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="cancel")
+    def cancel(self, request: Request, pk=None) -> Response:
+        session = self.get_object()
+        user = request.user
+        is_owner = session.student_record.student_id == user.id
+        if not (is_owner or self._can_manage_session(user, session)):
+            raise PermissionDenied("You do not have permission to cancel this session.")
+        if session.status == AdvisingSessionStatus.COMPLETED:
+            raise DRFValidationError({"detail": "Completed sessions cannot be cancelled."})
+        session.status = AdvisingSessionStatus.CANCELLED
+        session.save(update_fields=["status", "updated_at"])
+        return Response(self.get_serializer(session).data, status=status.HTTP_200_OK)

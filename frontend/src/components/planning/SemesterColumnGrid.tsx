@@ -4,6 +4,8 @@ import {
   PlanItem,
   PlanSimulationReport,
 } from '../../api/planning';
+import { SessionSubjectDecision } from '../../types';
+import { DragCoursePayload } from './CourseCatalogDrawer';
 import { SemesterColumn } from './SemesterColumn';
 import styles from './SemesterColumnGrid.module.css';
 
@@ -13,7 +15,11 @@ export interface SemesterColumnGridProps {
   simulationReport?: PlanSimulationReport | null;
   onRemoveCourse: (itemId: string) => void;
   onMoveCourse: (itemId: string, targetTermId: string, targetTermIndex: number) => void;
-  onDropCourse: (payload: { itemId?: string; courseId?: string; fromTermId?: string }, targetTermId: string, targetTermIndex: number) => void;
+  onDropCourse: (payload: DragCoursePayload, targetTermId: string, targetTermIndex: number) => void;
+  getActiveDragPayload?: () => DragCoursePayload | null;
+  onDragPayloadStart?: (payload: DragCoursePayload) => void;
+  onDragPayloadEnd?: () => void;
+  mentorDecisionsByCode?: Record<string, SessionSubjectDecision>;
   isReadOnly?: boolean;
 }
 
@@ -24,6 +30,10 @@ export const SemesterColumnGrid: React.FC<SemesterColumnGridProps> = ({
   onRemoveCourse,
   onMoveCourse,
   onDropCourse,
+  getActiveDragPayload,
+  onDragPayloadStart,
+  onDragPayloadEnd,
+  mentorDecisionsByCode = {},
   isReadOnly = false,
 }) => {
   const safeItems = Array.isArray(items) ? items : [];
@@ -58,6 +68,10 @@ export const SemesterColumnGrid: React.FC<SemesterColumnGridProps> = ({
               onRemoveCourse={onRemoveCourse}
               onMoveCourse={onMoveCourse}
               onDropCourse={onDropCourse}
+              getActiveDragPayload={getActiveDragPayload}
+              onDragPayloadStart={onDragPayloadStart}
+              onDragPayloadEnd={onDragPayloadEnd}
+              mentorDecisionsByCode={mentorDecisionsByCode}
               isReadOnly={isReadOnly}
             />
           );

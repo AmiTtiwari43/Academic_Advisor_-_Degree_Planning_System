@@ -295,3 +295,148 @@ def notify_advisor_queue_summary(
         subject_id=subject_id,
         window=window,
     )
+
+
+def _display_user_name(user: Any) -> str:
+    """Resolve human-readable display name for notification copy."""
+    if not user:
+        return "User"
+    prof = getattr(user, "profile", None)
+    preferred = (getattr(prof, "preferred_name", "") or "").strip() if prof else ""
+    full = (user.get_full_name() or "").strip()
+    return full or preferred or getattr(user, "username", "User")
+
+
+def notify_advising_session_requested(session: Any) -> tuple[Notification, bool]:
+    """Notify the assigned mentor when a student applies for an advising session."""
+    student_user = session.student_record.student
+    student_name = _display_user_name(student_user)
+    subjects = session.selected_subjects if isinstance(session.selected_subjects, list) else []
+    subject = f"Advising Session Request: {student_name}"
+    preview = (
+        f"{student_name} applied for a mentor advising session "
+        f"({len(subjects)} selected subject(s)): {session.purpose[:160]}"
+    )
+    return create_notification(
+        institution=session.institution,
+        recipient=session.mentor,
+        event_type=NotificationEventType.ADVISING_SESSION_REQUESTED,
+        subject=subject,
+        preview=preview,
+        payload={
+            "session_id": str(session.id),
+            "student_record_id": str(session.student_record_id),
+            "student_username": student_user.username,
+            "student_name": student_name,
+            "purpose": session.purpose,
+            "preferred_timing": session.preferred_timing,
+            "selected_subjects": subjects,
+        },
+        subject_id=f"advising-session-req-{session.id}",
+    )
+
+
+def notify_advising_session_accepted(session: Any) -> tuple[Notification, bool]:
+    """Notify the student with confirmed session time and room number when mentor accepts."""
+    student_user = session.student_record.student
+    mentor_name = _display_user_name(session.mentor)
+    subject = f"Session Confirmed: {session.scheduled_time} | Room {session.room_number}"
+    preview = (
+        f"{mentor_name} accepted your advising session. "
+        f"Time: {session.scheduled_time} | Room No: {session.room_number}."
+    )
+    if session.mentor_note:
+        preview = f"{preview} Note: {session.mentor_note[:120]}"
+
+    window_key = hashlib.sha256(
+        f"{session.scheduled_time}:{session.room_number}:{session.mentor_note}".encode("utf-8")
+    ).hexdigest()[:16]
+
+    return create_notification(
+        institution=session.institution,
+        recipient=student_user,
+        event_type=NotificationEventType.ADVISING_SESSION_ACCEPTED,
+        subject=subject,
+        preview=preview,
+        payload={
+            "session_id": str(session.id),
+            "mentor_username": session.mentor.username,
+            "mentor_name": mentor_name,
+            "scheduled_time": session.scheduled_time,
+            "room_number": session.room_number,
+            "mentor_note": session.mentor_note,
+        },
+        subject_id=f"advising-session-acc-{session.id}",
+        window=window_key,
+    )
+
+
+def notify_advising_session_completed(session: Any) -> tuple[Notification, bool]:
+    """Notify the student with session feedback and accepted/rejected subject decisions."""
+    student_user = session.student_record.student
+    mentor_name = _display_user_name(session.mentor)
+    decisions = session.subject_decisions if isinstance(session.subject_decisions, list) else []
+    accepted = [d.get("course_code") for d in decisions if d.get("decision") == "ACCEPTED"]
+    rejected = [d.get("course_code") for d in decisions if d.get("decision") == "REJECTED"]
+
+    subject = "Advising Session Completed: Feedback & Subject Review"
+    preview = (
+        f"{mentor_name} completed your advising session "
+        f"({len(accepted)} accepted, {len(rejected)} rejected subject(s)). "
+        f"Feedback: {session.mentor_feedback[:140]}"
+    )
+
+    return create_notification(
+        institution=session.institution,
+        recipient=student_user,
+        event_type=NotificationEventType.ADVISING_SESSION_COMPLETED,
+        subject=subject,
+        preview=preview,
+        payload={
+            "session_id": str(session.id),
+            "mentor_username": session.mentor.username,
+            "mentor_name": mentor_name,
+            "mentor_feedback": session.mentor_feedback,
+            "overall_subjects_decision": session.overall_subjects_decision,
+            "accepted_courses": accepted,
+            "rejected_courses": rejected,
+            "subject_decisions": decisions,
+        },
+        subject_id=f"advising-session-comp-{session.id}",
+    )
+
+
+def notify_mentor_course_guidance(guidance: Any) -> tuple[Notification, bool]:
+    """Notify the student when their mentor issues new course guidance."""
+    student_user = guidance.student_record.student
+    mentor_name = _display_user_name(guidance.mentor)
+    courses = (
+        guidance.recommended_courses
+        if isinstance(guidance.recommended_courses, list)
+        else []
+    )
+    codes = [
+        c.get("course_code", "") if isinstance(c, dict) else str(c)
+        for c in courses
+    ]
+    codes = [c for c in codes if c]
+    courses_label = ", ".join(codes[:5]) if codes else "Academic Plan Guidance"
+
+    subject = f"Mentor Course Guidance: {guidance.title}"
+    preview = f"{mentor_name} shared guidance ({courses_label}): {guidance.guidance_notes[:160]}"
+
+    return create_notification(
+        institution=guidance.institution,
+        recipient=student_user,
+        event_type=NotificationEventType.MENTOR_COURSE_GUIDANCE,
+        subject=subject,
+        preview=preview,
+        payload={
+            "guidance_id": str(guidance.id),
+            "mentor_username": guidance.mentor.username,
+            "mentor_name": mentor_name,
+            "title": guidance.title,
+            "recommended_courses": courses,
+        },
+        subject_id=f"mentor-guidance-{guidance.id}",
+    )

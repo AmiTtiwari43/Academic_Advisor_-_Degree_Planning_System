@@ -209,3 +209,136 @@ class CurriculumRectification(TenantModel):
         if self.student_record and not self.institution_id:
             self.institution = self.student_record.institution
         super().save(*args, **kwargs)
+
+
+class MentorCourseGuidance(TenantModel):
+    """
+    Course and degree progression guidance created by a Mentor/Advisor for an assigned student.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    student_record = models.ForeignKey(
+        "academic_records.StudentRecord",
+        on_delete=models.CASCADE,
+        related_name="mentor_course_guidance",
+    )
+    mentor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="issued_course_guidance",
+    )
+    plan = models.ForeignKey(
+        "planning.Plan",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="mentor_course_guidance",
+    )
+    target_term = models.ForeignKey(
+        "academic_records.AcademicTerm",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="mentor_course_guidance",
+    )
+    title = models.CharField(max_length=200)
+    recommended_courses = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="List of recommended course objects ({course_code, course_title, target_term_code, reason}).",
+    )
+    guidance_notes = models.TextField()
+    is_acknowledged = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Mentor Course Guidance"
+        verbose_name_plural = "Mentor Course Guidance"
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"Guidance({self.student_record.student.username} by {self.mentor.username}: {self.title})"
+
+    def save(self, *args, **kwargs) -> None:
+        if self.student_record and not self.institution_id:
+            self.institution = self.student_record.institution
+        super().save(*args, **kwargs)
+
+
+class AdvisingSessionStatus(models.TextChoices):
+    REQUESTED = "REQUESTED", "Requested by Student"
+    ACCEPTED = "ACCEPTED", "Accepted & Scheduled"
+    COMPLETED = "COMPLETED", "Completed with Feedback"
+    CANCELLED = "CANCELLED", "Cancelled"
+
+
+class AdvisingSession(TenantModel):
+    """
+    Student-applied mentor advising session lifecycle:
+    REQUESTED (with selected subjects & purpose) ->
+    ACCEPTED (mentor sets scheduled_time & room_number; notifies student) ->
+    COMPLETED (mentor provides feedback & accepts/rejects student's selected subjects).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    student_record = models.ForeignKey(
+        "academic_records.StudentRecord",
+        on_delete=models.CASCADE,
+        related_name="advising_sessions",
+    )
+    mentor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="mentor_advising_sessions",
+    )
+    plan = models.ForeignKey(
+        "planning.Plan",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="advising_sessions",
+    )
+    purpose = models.TextField()
+    preferred_timing = models.CharField(max_length=120, blank=True, default="")
+    selected_subjects = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Subjects selected by the student for review during the advising session.",
+    )
+    status = models.CharField(
+        max_length=24,
+        choices=AdvisingSessionStatus.choices,
+        default=AdvisingSessionStatus.REQUESTED,
+        db_index=True,
+    )
+    scheduled_time = models.CharField(max_length=120, blank=True, default="")
+    room_number = models.CharField(max_length=80, blank=True, default="")
+    mentor_note = models.TextField(blank=True, default="")
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    mentor_feedback = models.TextField(blank=True, default="")
+    subject_decisions = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Mentor per-subject ACCEPTED/REJECTED decisions after session completion.",
+    )
+    overall_subjects_decision = models.CharField(max_length=24, blank=True, default="")
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Advising Session"
+        verbose_name_plural = "Advising Sessions"
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return (
+            f"AdvisingSession({self.student_record.student.username} -> "
+            f"{self.mentor.username} [{self.status}])"
+        )
+
+    def save(self, *args, **kwargs) -> None:
+        if self.student_record and not self.institution_id:
+            self.institution = self.student_record.institution
+        super().save(*args, **kwargs)

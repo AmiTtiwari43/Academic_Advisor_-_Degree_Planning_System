@@ -30,9 +30,16 @@ import {
   Skeleton,
 } from '../components';
 import { authApi } from '../api/auth';
-import { CurriculumRectificationItem, SignUpRequestItem } from '../types';
+import {
+  AdvisingSessionItem,
+  CourseEntryRef,
+  CurriculumRectificationItem,
+  MentorCourseGuidanceItem,
+  SignUpRequestItem,
+} from '../types';
 import { useAuth } from '../context/AuthContext';
 import { HodGovernancePanel } from '../components/advising/HodGovernancePanel';
+import { MentorSessionsAndGuidancePanel } from '../components/advising/MentorSessionsAndGuidancePanel';
 import {
   academicRecordsApi,
   StudentRecord,
@@ -42,6 +49,8 @@ import {
 } from '../api/academicRecords';
 import { advisingApi, ReviewQueueItem } from '../api/advising';
 import { curriculumApi, Programme, Course } from '../api/curriculum';
+import { Plan, planningApi } from '../api/planning';
+import { extractApiError } from '../utils/validation';
 import {
   analyticsApi,
   AnalyticsOverview,
@@ -58,6 +67,10 @@ export const DashboardPage: React.FC = () => {
   const [consultationReason, setConsultationReason] = useState(
     'Discuss upcoming semester course plan and degree progression.'
   );
+  const [consultationPreferredTiming, setConsultationPreferredTiming] = useState('');
+  const [selectedSessionSubjects, setSelectedSessionSubjects] = useState<string[]>([]);
+  const [sessionSubmitting, setSessionSubmitting] = useState(false);
+  const [sessionSubmitError, setSessionSubmitError] = useState('');
 
   // Toast Notification State
   const [toasts, setToasts] = useState<Omit<ToastProps, 'onClose'>[]>([]);
@@ -69,6 +82,10 @@ export const DashboardPage: React.FC = () => {
   const [studentRecord, setStudentRecord] = useState<StudentRecord | null>(null);
   const [degreeAudit, setDegreeAudit] = useState<DegreeAuditReport | null>(null);
   const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>([]);
+  const [studentSessions, setStudentSessions] = useState<AdvisingSessionItem[]>([]);
+  const [studentGuidance, setStudentGuidance] = useState<MentorCourseGuidanceItem[]>([]);
+  const [studentPrimaryPlan, setStudentPrimaryPlan] = useState<Plan | null>(null);
+  const [studentCatalogCourses, setStudentCatalogCourses] = useState<Course[]>([]);
 
   // Advisor-specific state
   const [reviewQueue, setReviewQueue] = useState<ReviewQueueItem[]>([]);
@@ -115,14 +132,51 @@ export const DashboardPage: React.FC = () => {
   const studentAdvisorEmail =
     assignedMentorInfo?.mentor_email || 'Pending HOD mentor assignment';
 
-  const handleConsultationSubmit = (e: React.FormEvent) => {
+  const handleConsultationSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsConsultationOpen(false);
-    addToast({
-      type: 'success',
-      title: 'Consultation Requested',
-      message: `Your meeting request has been submitted to ${studentAdvisorName}.`,
+    if (!consultationReason.trim()) {
+      setSessionSubmitError('Please describe the purpose of your advising session.');
+      return;
+    }
+
+    const chosenSubjects: CourseEntryRef[] = selectedSessionSubjects.map((code) => {
+      const planMatch = studentPrimaryPlan?.items?.find((it) => it.course_code === code);
+      const catMatch = studentCatalogCourses.find((c) => c.code === code);
+      return {
+        course_id: planMatch?.course || (catMatch ? String(catMatch.id) : ''),
+        course_code: code,
+        course_title: planMatch?.course_title || catMatch?.title || '',
+        term_code: planMatch?.planned_term_code || '',
+      };
     });
+
+    setSessionSubmitting(true);
+    setSessionSubmitError('');
+    try {
+      const created = await advisingApi.createSession({
+        ...(studentRecord ? { student_record: studentRecord.id } : {}),
+        ...(studentPrimaryPlan ? { plan: studentPrimaryPlan.id } : {}),
+        purpose: consultationReason.trim(),
+        preferred_timing: consultationPreferredTiming.trim(),
+        selected_subjects: chosenSubjects,
+      });
+      setStudentSessions((prev) => [created, ...prev]);
+      setIsConsultationOpen(false);
+      setConsultationPreferredTiming('');
+      addToast({
+        type: 'success',
+        title: 'Advising Session Requested',
+        message: `Your request has been sent to ${studentAdvisorName}. You will be notified once a time and room number are assigned.`,
+      });
+    } catch (err) {
+      const { message } = extractApiError(
+        err,
+        `Could not submit advising session request to ${studentAdvisorName}.`
+      );
+      setSessionSubmitError(message);
+    } finally {
+      setSessionSubmitting(false);
+    }
   };
 
   // Determine current effective role (default to STUDENT if null)
@@ -137,16 +191,43 @@ export const DashboardPage: React.FC = () => {
         if (records && records.length > 0) {
           const rec = records[0];
           setStudentRecord(rec);
-          const [audit, transcript, rects] = await Promise.all([
-            academicRecordsApi.getStudentRecordAudit(rec.id).catch(() => null),
-            academicRecordsApi.getStudentRecordTranscript(rec.id).catch(() => []),
-            typeof advisingApi.fetchRectifications === 'function'
-              ? advisingApi.fetchRectifications(rec.id).catch(() => [])
-              : Promise.resolve([]),
-          ]);
+          const [audit, transcript, rects, sessList, guidList, planList, catCourses] =
+            await Promise.all([
+              academicRecordsApi.getStudentRecordAudit(rec.id).catch(() => null),
+              academicRecordsApi.getStudentRecordTranscript(rec.id).catch(() => []),
+              typeof advisingApi.fetchRectifications === 'function'
+                ? advisingApi.fetchRectifications(rec.id).catch(() => [])
+                : Promise.resolve([]),
+              typeof advisingApi.fetchSessions === 'function'
+                ? advisingApi.fetchSessions({ student_record: rec.id }).catch(() => [])
+                : Promise.resolve([]),
+              typeof advisingApi.fetchGuidance === 'function'
+                ? advisingApi.fetchGuidance(rec.id).catch(() => [])
+                : Promise.resolve([]),
+              typeof planningApi.fetchPlans === 'function'
+                ? planningApi.fetchPlans(rec.id).catch(() => [])
+                : Promise.resolve([]),
+              typeof curriculumApi.getCourses === 'function'
+                ? curriculumApi.getCourses().catch(() => [])
+                : Promise.resolve([]),
+            ]);
           setDegreeAudit(audit);
           setTranscriptEntries(transcript);
           setRectifications(Array.isArray(rects) ? rects : []);
+          setStudentSessions(Array.isArray(sessList) ? sessList : []);
+          setStudentGuidance(Array.isArray(guidList) ? guidList : []);
+          const safeCourses = Array.isArray(catCourses) ? catCourses : [];
+          setStudentCatalogCourses(safeCourses);
+
+          const plansArr = Array.isArray(planList) ? planList : [];
+          if (plansArr.length > 0 && typeof planningApi.fetchPlan === 'function') {
+            const target = plansArr.find((p) => p.is_primary) || plansArr[0];
+            const fullPlan = await planningApi.fetchPlan(target.id).catch(() => null);
+            setStudentPrimaryPlan(fullPlan);
+            if (fullPlan?.items && fullPlan.items.length > 0) {
+              setSelectedSessionSubjects(fullPlan.items.map((it) => it.course_code));
+            }
+          }
         }
       } else if (currentRole === 'ADVISOR' || currentRole === 'MENTOR') {
         const [queue, advisees, rects] = await Promise.all([
@@ -611,12 +692,218 @@ export const DashboardPage: React.FC = () => {
           </div>
         )}
 
+        {/* Mentor Course Guidance Card */}
+        {studentGuidance.length > 0 && (
+          <div className={styles.cardContainer} style={{ marginTop: '20px' }} data-testid="student-guidance-card">
+            <div className={styles.cardHeader}>
+              <div>
+                <h3 className={styles.cardTitle}>Mentor Course Guidance</h3>
+                <span className={styles.cardSubtitle}>
+                  Course selection recommendations and sequencing advice from {studentAdvisorName}
+                </span>
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {studentGuidance.map((guid) => (
+                <div
+                  key={guid.id}
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '8px',
+                    border: '1px solid #99F6E4',
+                    backgroundColor: '#F0FDFA',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'flex-start',
+                    gap: '12px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: '0.92rem', color: '#0F172A' }}>{guid.title}</strong>
+                      {guid.target_term_code && (
+                        <Badge variant="info" size="sm">{guid.target_term_code}</Badge>
+                      )}
+                      <Badge variant={guid.is_acknowledged ? 'success' : 'teal'} size="sm">
+                        {guid.is_acknowledged ? 'Acknowledged' : `From ${guid.mentor_name}`}
+                      </Badge>
+                    </div>
+                    <p style={{ margin: '6px 0', fontSize: '0.84rem', color: '#334155' }}>
+                      {guid.guidance_notes}
+                    </p>
+                    {guid.recommended_courses && guid.recommended_courses.length > 0 && (
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        {guid.recommended_courses.map((c) => (
+                          <Badge key={c.course_code} variant="neutral" size="sm">
+                            {c.course_code}{c.course_title ? ` — ${c.course_title}` : ''}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  {!guid.is_acknowledged && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        const updated = await advisingApi.updateGuidance(guid.id, {
+                          is_acknowledged: true,
+                        });
+                        setStudentGuidance((prev) =>
+                          prev.map((item) => (item.id === updated.id ? updated : item))
+                        );
+                        addToast({
+                          type: 'success',
+                          title: 'Guidance Acknowledged',
+                          message: `Confirmed receipt of "${guid.title}".`,
+                        });
+                      }}
+                    >
+                      Acknowledge
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Student Advising Sessions Status Card */}
+        <div className={styles.cardContainer} style={{ marginTop: '20px' }} data-testid="student-advising-sessions-card">
+          <div className={styles.cardHeader}>
+            <div>
+              <h3 className={styles.cardTitle}>My Mentor Advising Sessions</h3>
+              <span className={styles.cardSubtitle}>
+                Track session requests, confirmed time &amp; room numbers, feedback, and approved/rejected subjects
+              </span>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              leftIcon={<CalendarCheck size={14} />}
+              onClick={() => {
+                setSessionSubmitError('');
+                setIsConsultationOpen(true);
+              }}
+            >
+              Apply for Session
+            </Button>
+          </div>
+          {studentSessions.length === 0 ? (
+            <p style={{ margin: 0, fontSize: '0.85rem', color: '#64748B' }}>
+              No advising session requests yet. Click &ldquo;Apply for Session&rdquo; to request guidance with your selected subjects.
+            </p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {studentSessions.map((sess) => (
+                <div
+                  key={sess.id}
+                  data-testid={`student-session-item-${sess.id}`}
+                  style={{
+                    padding: '14px 16px',
+                    borderRadius: '10px',
+                    border: '1px solid #E2E8F0',
+                    backgroundColor: '#F8FAFC',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: '0.92rem' }}>Mentor: {sess.mentor_name}</strong>
+                      <Badge
+                        variant={
+                          sess.status === 'COMPLETED'
+                            ? 'success'
+                            : sess.status === 'ACCEPTED'
+                              ? 'info'
+                              : sess.status === 'REQUESTED'
+                                ? 'warning'
+                                : 'neutral'
+                        }
+                        size="sm"
+                      >
+                        {sess.status}
+                      </Badge>
+                    </div>
+                    <span style={{ fontSize: '0.78rem', color: '#64748B' }}>
+                      {new Date(sess.created_at).toLocaleDateString()}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '0.85rem', color: '#334155' }}>
+                    <strong>Purpose:</strong> {sess.purpose}
+                  </div>
+                  {sess.status !== 'REQUESTED' && sess.scheduled_time && (
+                    <div
+                      style={{
+                        padding: '8px 12px',
+                        borderRadius: '8px',
+                        backgroundColor: '#ECFDF5',
+                        border: '1px solid #A7F3D0',
+                        fontSize: '0.84rem',
+                        color: '#065F46',
+                        display: 'flex',
+                        gap: '16px',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <span><strong>Scheduled Time:</strong> {sess.scheduled_time}</span>
+                      <span><strong>Room No:</strong> {sess.room_number}</span>
+                      {sess.mentor_note && <span><strong>Note:</strong> {sess.mentor_note}</span>}
+                    </div>
+                  )}
+                  {sess.selected_subjects && sess.selected_subjects.length > 0 && (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', fontSize: '0.8rem' }}>
+                      <strong style={{ color: '#475569' }}>Selected Subjects:</strong>
+                      {sess.selected_subjects.map((subj) => (
+                        <Badge key={subj.course_code} variant="neutral" size="sm">
+                          {subj.course_code}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                  {sess.status === 'COMPLETED' && (
+                    <div
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: '8px',
+                        backgroundColor: '#FFFFFF',
+                        border: '1px solid #E2E8F0',
+                        fontSize: '0.84rem',
+                      }}
+                    >
+                      <div>
+                        <strong>Mentor Feedback:</strong> {sess.mentor_feedback}
+                      </div>
+                      {sess.subject_decisions && sess.subject_decisions.length > 0 && (
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
+                          {sess.subject_decisions.map((dec) => (
+                            <Badge
+                              key={dec.course_code}
+                              variant={dec.decision === 'ACCEPTED' ? 'success' : 'danger'}
+                              size="sm"
+                            >
+                              {dec.course_code}: {dec.decision}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* Advisor Consultation Dialog */}
         <Dialog
           isOpen={isConsultationOpen}
           onClose={() => setIsConsultationOpen(false)}
-          title="Schedule Advisor Consultation"
-          description="Book an academic advising session to review your multi-semester plan."
+          title="Apply for Mentor Advising Session"
+          description="Send a session request with your selected subjects to your assigned mentor."
           footer={
             <>
               <Button
@@ -629,16 +916,18 @@ export const DashboardPage: React.FC = () => {
               <Button
                 variant="primary"
                 size="sm"
+                isLoading={sessionSubmitting}
                 onClick={handleConsultationSubmit}
+                data-testid="submit-session-request-btn"
               >
-                Submit Consultation Request
+                Submit Session Request
               </Button>
             </>
           }
         >
           <form onSubmit={handleConsultationSubmit} className={styles.dialogForm}>
             <Input
-              label="Assigned Advisor"
+              label="Assigned Mentor"
               value={
                 assignedMentorInfo
                   ? `${studentAdvisorName} (${studentAdvisorEmail})`
@@ -647,13 +936,95 @@ export const DashboardPage: React.FC = () => {
               disabled
             />
             <Input
-              label="Meeting Purpose"
+              label="Session Purpose / Message to Mentor"
               value={consultationReason}
               onChange={(e) => setConsultationReason(e.target.value)}
               required
             />
+            <Input
+              label="Preferred Time Window (Optional)"
+              value={consultationPreferredTiming}
+              onChange={(e) => setConsultationPreferredTiming(e.target.value)}
+              placeholder="e.g. Wednesday 2:00 PM - 4:00 PM"
+            />
+            {(() => {
+              const seen = new Set<string>();
+              const availableSubjects: Array<{ code: string; title: string; planned: boolean }> = [];
+              for (const it of studentPrimaryPlan?.items || []) {
+                if (!seen.has(it.course_code)) {
+                  seen.add(it.course_code);
+                  availableSubjects.push({ code: it.course_code, title: it.course_title, planned: true });
+                }
+              }
+              for (const c of studentCatalogCourses) {
+                if (!seen.has(c.code)) {
+                  seen.add(c.code);
+                  availableSubjects.push({ code: c.code, title: c.title, planned: false });
+                }
+              }
+              if (availableSubjects.length === 0) return null;
+              return (
+                <div>
+                  <div style={{ fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>
+                    Selected Subjects for Mentor Review ({selectedSessionSubjects.length} selected)
+                  </div>
+                  <div
+                    style={{
+                      maxHeight: '150px',
+                      overflowY: 'auto',
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '6px',
+                      padding: '6px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
+                    }}
+                  >
+                    {availableSubjects.slice(0, 35).map((subj) => {
+                      const checked = selectedSessionSubjects.includes(subj.code);
+                      return (
+                        <label
+                          key={subj.code}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            fontSize: '0.8rem',
+                            padding: '3px 6px',
+                            borderRadius: '4px',
+                            backgroundColor: checked ? '#F0FDFA' : 'transparent',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setSelectedSessionSubjects((prev) =>
+                                prev.includes(subj.code)
+                                  ? prev.filter((c) => c !== subj.code)
+                                  : [...prev, subj.code]
+                              )
+                            }
+                          />
+                          <span>
+                            <strong>{subj.code}</strong> — {subj.title}{' '}
+                            {subj.planned ? '(In Plan)' : ''}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+            {sessionSubmitError && (
+              <p style={{ color: '#DC2626', fontSize: '0.82rem', margin: 0 }}>
+                {sessionSubmitError}
+              </p>
+            )}
             <p className={styles.dialogNotice}>
-              Your advisor will receive your current degree plan and academic standing audit along with this request.
+              Your mentor will receive this notification immediately and confirm a time &amp; room number for your advising session.
             </p>
           </form>
         </Dialog>
@@ -948,6 +1319,19 @@ export const DashboardPage: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Mentor Advising Sessions & Course Guidance */}
+        <MentorSessionsAndGuidancePanel
+          adviseeRecords={adviseeRecords}
+          onNotify={addToast}
+        />
+
+        {/* Toast Container */}
+        <div className={styles.toastContainer} aria-live="polite">
+          {toasts.map((toast) => (
+            <Toast key={toast.id} {...toast} onClose={removeToast} />
+          ))}
+        </div>
       </div>
     );
   }

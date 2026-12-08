@@ -387,3 +387,75 @@ export interface CurriculumRectificationItem {
   created_at: string;
   updated_at: string;
 }
+
+export interface CourseEntryRef {
+  course_id?: string;
+  course_code: string;
+  course_title: string;
+  term_code?: string;
+  reason?: string;
+  credits?: number;
+}
+
+export interface MentorCourseGuidanceItem {
+  id: string;
+  institution: string;
+  student_record: string;
+  student_username: string;
+  student_name: string;
+  student_registration_number: string;
+  programme_code: string;
+  mentor: string | number;
+  mentor_username: string;
+  mentor_name: string;
+  plan?: string | null;
+  target_term?: string | number | null;
+  target_term_code?: string | null;
+  title: string;
+  recommended_courses: CourseEntryRef[];
+  guidance_notes: string;
+  is_acknowledged: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type AdvisingSessionStatus = 'REQUESTED' | 'ACCEPTED' | 'COMPLETED' | 'CANCELLED';
+
+export interface SessionSubjectDecision {
+  course_id?: string;
+  course_code: string;
+  course_title?: string;
+  term_code?: string;
+  decision: 'ACCEPTED' | 'REJECTED';
+  comment?: string;
+}
+
+export interface AdvisingSessionItem {
+  id: string;
+  institution: string;
+  student_record: string;
+  student_username: string;
+  student_name: string;
+  student_registration_number: string;
+  programme_code: string;
+  mentor: string | number;
+  mentor_username: string;
+  mentor_name: string;
+  mentor_email: string;
+  plan?: string | null;
+  plan_name?: string | null;
+  purpose: string;
+  preferred_timing: string;
+  selected_subjects: CourseEntryRef[];
+  status: AdvisingSessionStatus;
+  scheduled_time: string;
+  room_number: string;
+  mentor_note: string;
+  accepted_at?: string | null;
+  mentor_feedback: string;
+  subject_decisions: SessionSubjectDecision[];
+  overall_subjects_decision: string;
+  completed_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}

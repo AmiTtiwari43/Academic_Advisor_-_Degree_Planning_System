@@ -17,6 +17,10 @@ class NotificationEventType(models.TextChoices):
     REGISTRATION_REMINDER = "REGISTRATION_REMINDER", "Registration Reminder"
     PREREQUISITE_RISK = "PREREQUISITE_RISK", "Prerequisite Risk Alert"
     ADVISOR_QUEUE_SUMMARY = "ADVISOR_QUEUE_SUMMARY", "Advisor Queue Summary"
+    ADVISING_SESSION_REQUESTED = "ADVISING_SESSION_REQUESTED", "Advising Session Requested"
+    ADVISING_SESSION_ACCEPTED = "ADVISING_SESSION_ACCEPTED", "Advising Session Scheduled"
+    ADVISING_SESSION_COMPLETED = "ADVISING_SESSION_COMPLETED", "Advising Session Completed"
+    MENTOR_COURSE_GUIDANCE = "MENTOR_COURSE_GUIDANCE", "Mentor Course Guidance"
 
 
 class DeliveryStatus(models.TextChoices):

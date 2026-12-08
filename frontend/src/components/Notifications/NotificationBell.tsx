@@ -44,6 +44,14 @@ function getEventBadge(eventType: string) {
       return <Badge variant="info" size="sm">Reviewing</Badge>;
     case 'ADVISOR_QUEUE_SUMMARY':
       return <Badge variant="teal" size="sm">Queue</Badge>;
+    case 'ADVISING_SESSION_REQUESTED':
+      return <Badge variant="warning" size="sm">Session Request</Badge>;
+    case 'ADVISING_SESSION_ACCEPTED':
+      return <Badge variant="success" size="sm">Session Scheduled</Badge>;
+    case 'ADVISING_SESSION_COMPLETED':
+      return <Badge variant="teal" size="sm">Session Review</Badge>;
+    case 'MENTOR_COURSE_GUIDANCE':
+      return <Badge variant="info" size="sm">Course Guidance</Badge>;
     case 'REGISTRATION_REMINDER':
     default:
       return <Badge variant="neutral" size="sm">Notice</Badge>;

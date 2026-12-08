@@ -625,4 +625,66 @@ describe('DegreePlannerPage Component', () => {
       });
     });
   });
+
+  it('supports drag-and-drop fallback when dataTransfer returns empty payload and unlocks submitted plans via editable draft copy', async () => {
+    vi.spyOn(planningApi, 'fetchPlans').mockResolvedValue([{ ...mockPlan, status: 'SUBMITTED' }]);
+    vi.spyOn(planningApi, 'fetchPlan').mockResolvedValue({ ...mockPlan, status: 'SUBMITTED' });
+    const createSpy = vi.spyOn(planningApi, 'createPlan').mockResolvedValue({
+      ...mockPlan,
+      id: 'plan-draft-2',
+      name: 'Primary 4-Year Plan (Draft)',
+      is_primary: false,
+      status: 'DRAFT',
+    });
+
+    renderComponent();
+
+    const banner = await screen.findByTestId('locked-plan-draft-banner');
+    expect(banner).toHaveTextContent('Plan Status (SUBMITTED)');
+
+    vi.spyOn(planningApi, 'fetchPlans').mockResolvedValue([
+      { ...mockPlan, status: 'SUBMITTED' },
+      { ...mockPlan, id: 'plan-draft-2', name: 'Primary 4-Year Plan (Draft)', status: 'DRAFT' },
+    ]);
+    vi.spyOn(planningApi, 'fetchPlan').mockResolvedValue({
+      ...mockPlan,
+      id: 'plan-draft-2',
+      name: 'Primary 4-Year Plan (Draft)',
+      is_primary: false,
+      status: 'DRAFT',
+    });
+
+    fireEvent.click(screen.getByTestId('create-editable-draft-btn'));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          student_record: 'rec-1',
+          curriculum_version: 'cur-1',
+        })
+      );
+    });
+
+    // Empty dataTransfer still adds CS102 via shared activeDragPayloadRef fallback
+    await waitFor(() => {
+      expect(screen.getByTestId('catalog-card-CS102')).toHaveAttribute('draggable', 'true');
+    });
+    const emptyDt = {
+      effectAllowed: '',
+      dropEffect: '',
+      setData: () => {},
+      getData: () => '',
+    };
+    fireEvent.dragStart(screen.getByTestId('catalog-card-CS102'), { dataTransfer: emptyDt });
+    fireEvent.dragOver(screen.getByTestId('semester-column-SP2027'), { dataTransfer: emptyDt });
+    fireEvent.drop(screen.getByTestId('semester-column-SP2027'), { dataTransfer: emptyDt });
+
+    await waitFor(() => {
+      expect(planningApi.addCourseToPlan).toHaveBeenCalledWith('plan-draft-2', {
+        course: 'c-102',
+        planned_term: 'term-2',
+        term_index: 2,
+      });
+    });
+  });
 });

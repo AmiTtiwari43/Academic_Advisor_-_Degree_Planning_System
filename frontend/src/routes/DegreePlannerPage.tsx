@@ -1,23 +1,40 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import {
   AcademicTerm,
   StudentRecord,
   academicRecordsApi,
 } from '../api/academicRecords';
-import { Course, curriculumApi } from '../api/curriculum';
+import { advisingApi } from '../api/advising';
+import { Course, RequirementGroup, curriculumApi } from '../api/curriculum';
 import {
   Plan,
   PlanSimulationReport,
   planningApi,
 } from '../api/planning';
 import { SemesterColumnGrid } from '../components/planning/SemesterColumnGrid';
-import { CourseCatalogDrawer } from '../components/planning/CourseCatalogDrawer';
+import { CourseCatalogDrawer, DragCoursePayload } from '../components/planning/CourseCatalogDrawer';
 import { PlanSimulationPanel } from '../components/planning/PlanSimulationPanel';
 import { PlanVersionDiffModal } from '../components/planning/PlanVersionDiffModal';
 import { WhatIfModal } from '../components/planning/WhatIfModal';
 import { SectionSearchBar } from '../components/Search';
 import { useAuth } from '../context/AuthContext';
+import { AdvisingSessionItem, MentorCourseGuidanceItem, SessionSubjectDecision } from '../types';
 import styles from './DegreePlannerPage.module.css';
+
+function collectGroupCourseIds(groups: RequirementGroup[] = []): string[] {
+  const ids: string[] = [];
+  for (const g of groups) {
+    if (Array.isArray(g.group_courses)) {
+      for (const gc of g.group_courses) {
+        if (gc.course) ids.push(String(gc.course));
+      }
+    }
+    if (Array.isArray(g.children) && g.children.length > 0) {
+      ids.push(...collectGroupCourseIds(g.children));
+    }
+  }
+  return ids;
+}
 
 export const DegreePlannerPage: React.FC = () => {
   const { user, isModerator, isMentor } = useAuth();
@@ -28,7 +45,12 @@ export const DegreePlannerPage: React.FC = () => {
   const [activePlan, setActivePlan] = useState<Plan | null>(null);
   const [academicTerms, setAcademicTerms] = useState<AcademicTerm[]>([]);
   const [catalogCourses, setCatalogCourses] = useState<Course[]>([]);
+  const [curriculumCourseIds, setCurriculumCourseIds] = useState<Set<string>>(new Set());
   const [simulation, setSimulation] = useState<PlanSimulationReport | null>(null);
+  const [mentorGuidance, setMentorGuidance] = useState<MentorCourseGuidanceItem[]>([]);
+  const [advisingSessions, setAdvisingSessions] = useState<AdvisingSessionItem[]>([]);
+
+  const activeDragPayloadRef = useRef<DragCoursePayload | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [isSimulating, setIsSimulating] = useState(false);
@@ -41,6 +63,8 @@ export const DegreePlannerPage: React.FC = () => {
   const [whatIfModalOpen, setWhatIfModalOpen] = useState(false);
   const [submitDialogOpen, setSubmitDialogOpen] = useState(false);
   const [submissionNote, setSubmissionNote] = useState('');
+  const [createPlanDialogOpen, setCreatePlanDialogOpen] = useState(false);
+  const [createPlanName, setCreatePlanName] = useState('4-Year Academic Graduation Plan');
   const [editPlanDialogOpen, setEditPlanDialogOpen] = useState(false);
   const [editPlanName, setEditPlanName] = useState('');
   const [editPlanPrimary, setEditPlanPrimary] = useState(false);
@@ -137,8 +161,41 @@ export const DegreePlannerPage: React.FC = () => {
   useEffect(() => {
     if (selectedRecordId) {
       loadPlans(selectedRecordId);
+      if (typeof advisingApi.fetchGuidance === 'function') {
+        advisingApi
+          .fetchGuidance(selectedRecordId)
+          .then((list) => setMentorGuidance(Array.isArray(list) ? list : []))
+          .catch(() => setMentorGuidance([]));
+      }
+      if (typeof advisingApi.fetchSessions === 'function') {
+        advisingApi
+          .fetchSessions({ student_record: selectedRecordId })
+          .then((list) => setAdvisingSessions(Array.isArray(list) ? list : []))
+          .catch(() => setAdvisingSessions([]));
+      }
     }
   }, [selectedRecordId, loadPlans]);
+
+  // 2b. Load pinned curriculum course set so drags stay within valid curriculum bounds
+  useEffect(() => {
+    const versionId = activePlan?.curriculum_version;
+    if (!versionId || typeof curriculumApi.getCurriculumVersion !== 'function') {
+      setCurriculumCourseIds(new Set());
+      return;
+    }
+    curriculumApi
+      .getCurriculumVersion(versionId)
+      .then((detail) => {
+        if (!detail || !Array.isArray(detail.requirement_groups)) {
+          setCurriculumCourseIds(new Set());
+          return;
+        }
+        setCurriculumCourseIds(new Set(collectGroupCourseIds(detail.requirement_groups)));
+      })
+      .catch(() => {
+        setCurriculumCourseIds(new Set());
+      });
+  }, [activePlan?.curriculum_version]);
 
   // 3. Run Simulation whenever activePlan changes
   const runSimulation = useCallback((planId: string) => {
@@ -165,14 +222,22 @@ export const DegreePlannerPage: React.FC = () => {
   // 4. Create Plan
   const handleCreatePlan = () => {
     if (!selectedRecordId) return;
-    const planName = prompt('Enter a name for this degree plan:', '4-Year Academic Graduation Plan');
-    if (!planName) return;
+    setCreatePlanName(
+      plans.length === 0 ? '4-Year Academic Graduation Plan' : `Academic Plan Draft ${plans.length + 1}`
+    );
+    setCreatePlanDialogOpen(true);
+  };
 
+  const handleConfirmCreatePlan = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedRecordId || !createPlanName.trim()) return;
+    setCreatePlanDialogOpen(false);
     setLoading(true);
+    setError(null);
     planningApi
       .createPlan({
         student_record: selectedRecordId,
-        name: planName,
+        name: createPlanName.trim(),
         is_primary: plans.length === 0,
       })
       .then((newPlan) => {
@@ -182,6 +247,36 @@ export const DegreePlannerPage: React.FC = () => {
         setError(err.message || 'Failed to create degree plan.');
         setLoading(false);
       });
+  };
+
+  const handleCreateEditableDraftCopy = async () => {
+    if (!selectedRecordId || !activePlan || isMutating) return;
+    setIsMutating(true);
+    setError(null);
+    try {
+      const draftName = `${activePlan.name} (Draft)`;
+      const newPlan = await planningApi.createPlan({
+        student_record: selectedRecordId,
+        curriculum_version: activePlan.curriculum_version,
+        name: draftName.slice(0, 115),
+        is_primary: false,
+      });
+      for (const item of activePlan.items || []) {
+        await planningApi
+          .addCourseToPlan(newPlan.id, {
+            course: item.course,
+            planned_term: String(item.planned_term),
+            term_index: item.term_index,
+            position: item.position,
+          })
+          .catch(() => null);
+      }
+      loadPlans(selectedRecordId, newPlan.id);
+    } catch (err: unknown) {
+      setError((err as { message?: string })?.message || 'Failed to create editable draft plan.');
+    } finally {
+      setIsMutating(false);
+    }
   };
 
   // 4b. Edit & Delete Plan (Admins, Moderators, and owners on editable plans)
@@ -385,6 +480,36 @@ export const DegreePlannerPage: React.FC = () => {
         setLoading(false);
       });
   };
+
+  const mentorDecisionsByCode = useMemo(() => {
+    const map: Record<string, SessionSubjectDecision> = {};
+    const completed = advisingSessions
+      .filter((s) => s.status === 'COMPLETED' && Array.isArray(s.subject_decisions))
+      .sort(
+        (a, b) =>
+          new Date(b.completed_at || b.updated_at).getTime() -
+          new Date(a.completed_at || a.updated_at).getTime()
+      );
+    for (const s of completed) {
+      for (const dec of s.subject_decisions) {
+        const key = String(dec.course_code || '').toUpperCase();
+        if (key && !map[key]) {
+          map[key] = dec;
+        }
+      }
+    }
+    return map;
+  }, [advisingSessions]);
+
+  const isPlanLockedForStudent =
+    Boolean(activePlan) &&
+    ['SUBMITTED', 'UNDER_REVIEW', 'APPROVED'].includes(activePlan!.status) &&
+    !isModerator &&
+    !isMentor;
+
+  const editableDraftPlan = plans.find(
+    (p) => p.status === 'DRAFT' || p.status === 'RETURNED'
+  );
 
   const plannedCourseCodes = new Set(
     (activePlan?.items || []).map((it) => it.course_code)
@@ -644,10 +769,86 @@ export const DegreePlannerPage: React.FC = () => {
             onSubmitPlan={() => setSubmitDialogOpen(true)}
             onOpenWhatIf={() => setWhatIfModalOpen(true)}
             onOpenVersions={() => setDiffModalOpen(true)}
-            isReadOnly={activePlan.status === 'SUBMITTED' && !isModerator && !isMentor}
+            isReadOnly={isPlanLockedForStudent}
           />
 
           {/* Planner Two-Column Grid & Course Drawer */}
+          {isPlanLockedForStudent && (
+            <div
+              style={{
+                background: '#EFF6FF',
+                border: '1px solid #93C5FD',
+                borderRadius: 'var(--radius-md)',
+                padding: '12px 16px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                flexWrap: 'wrap',
+              }}
+              data-testid="locked-plan-draft-banner"
+            >
+              <div style={{ fontSize: '0.86rem', color: '#1E3A8A' }}>
+                <strong>Plan Status ({activePlan.status}):</strong> Submitted/approved plan snapshots are
+                read-only.{' '}
+                {editableDraftPlan
+                  ? 'Switch to your editable Draft plan or create a new editable copy to drag and select subjects.'
+                  : 'Create an editable draft copy to select, drag, or rearrange subjects.'}
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {editableDraftPlan && (
+                  <button
+                    type="button"
+                    className={styles.btnPrimary}
+                    style={{ background: '#ffffff', color: '#1E40AF', borderColor: '#93C5FD' }}
+                    onClick={() => {
+                      setLoading(true);
+                      planningApi
+                        .fetchPlan(editableDraftPlan.id)
+                        .then(setActivePlan)
+                        .finally(() => setLoading(false));
+                    }}
+                  >
+                    Switch to {editableDraftPlan.name}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={styles.btnPrimary}
+                  disabled={isMutating}
+                  onClick={handleCreateEditableDraftCopy}
+                  data-testid="create-editable-draft-btn"
+                >
+                  {isMutating ? 'Creating Draft...' : 'Create Editable Draft Copy'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {mentorGuidance.length > 0 && (
+            <div
+              style={{
+                background: '#F0FDFA',
+                border: '1px solid #99F6E4',
+                borderRadius: 'var(--radius-md)',
+                padding: '12px 16px',
+                fontSize: '0.84rem',
+                color: '#134E4A',
+              }}
+              data-testid="planner-mentor-guidance-banner"
+            >
+              <strong>Latest Mentor Course Guidance ({mentorGuidance[0].mentor_name}):</strong>{' '}
+              {mentorGuidance[0].title} — {mentorGuidance[0].guidance_notes}
+              {mentorGuidance[0].recommended_courses?.length > 0 && (
+                <span>
+                  {' '}
+                  | Recommended:{' '}
+                  {mentorGuidance[0].recommended_courses.map((c) => c.course_code).join(', ')}
+                </span>
+              )}
+            </div>
+          )}
+
           <div className={styles.workspaceLayout}>
             <div className={styles.plannerGridSection}>
               <SemesterColumnGrid
@@ -657,7 +858,15 @@ export const DegreePlannerPage: React.FC = () => {
                 onRemoveCourse={handleRemoveCourse}
                 onMoveCourse={handleMoveCourse}
                 onDropCourse={handleDropCourse}
-                isReadOnly={activePlan.status === 'SUBMITTED' && !isModerator && !isMentor}
+                getActiveDragPayload={() => activeDragPayloadRef.current}
+                onDragPayloadStart={(payload) => {
+                  activeDragPayloadRef.current = payload;
+                }}
+                onDragPayloadEnd={() => {
+                  activeDragPayloadRef.current = null;
+                }}
+                mentorDecisionsByCode={mentorDecisionsByCode}
+                isReadOnly={isPlanLockedForStudent}
               />
             </div>
 
@@ -665,8 +874,15 @@ export const DegreePlannerPage: React.FC = () => {
               courses={catalogCourses}
               plannedCourseCodes={plannedCourseCodes}
               terms={academicTerms}
+              curriculumCourseIds={curriculumCourseIds}
               onAddCourse={handleAddCourse}
-              isReadOnly={activePlan.status === 'SUBMITTED' && !isModerator && !isMentor}
+              onDragPayloadStart={(payload) => {
+                activeDragPayloadRef.current = payload;
+              }}
+              onDragPayloadEnd={() => {
+                activeDragPayloadRef.current = null;
+              }}
+              isReadOnly={isPlanLockedForStudent}
             />
           </div>
         </>
@@ -756,6 +972,68 @@ export const DegreePlannerPage: React.FC = () => {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Create Plan Dialog */}
+      {createPlanDialogOpen && (
+        <div
+          className={styles.submitDialogBackdrop}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-plan-dialog-title"
+          data-testid="create-plan-dialog"
+        >
+          <form onSubmit={handleConfirmCreatePlan} className={styles.submitDialogContent}>
+            <h2
+              id="create-plan-dialog-title"
+              style={{
+                fontFamily: 'var(--font-family-serif)',
+                fontSize: 'var(--font-size-lg)',
+                margin: 0,
+              }}
+            >
+              Create New Degree Plan
+            </h2>
+            <div>
+              <label
+                htmlFor="create-plan-name-input"
+                style={{
+                  display: 'block',
+                  fontSize: 'var(--font-size-xs)',
+                  fontWeight: 600,
+                  marginBottom: 'var(--space-1)',
+                }}
+              >
+                Plan Name
+              </label>
+              <input
+                id="create-plan-name-input"
+                type="text"
+                value={createPlanName}
+                onChange={(e) => setCreatePlanName(e.target.value)}
+                required
+                style={{ width: '100%', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--space-3)' }}>
+              <button
+                type="button"
+                className={styles.btnPrimary}
+                style={{ background: 'var(--color-surface-pure)', color: 'var(--color-slate-700)' }}
+                onClick={() => setCreatePlanDialogOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className={styles.btnPrimary}
+                data-testid="confirm-create-plan-btn"
+              >
+                Create Plan
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

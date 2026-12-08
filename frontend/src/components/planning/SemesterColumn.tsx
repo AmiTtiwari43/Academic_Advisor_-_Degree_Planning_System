@@ -5,6 +5,8 @@ import {
   PlanSimulationCourseStatus,
   PlanSimulationTermDetail,
 } from '../../api/planning';
+import { SessionSubjectDecision } from '../../types';
+import { DragCoursePayload } from './CourseCatalogDrawer';
 import styles from './SemesterColumn.module.css';
 
 export interface SemesterColumnProps {
@@ -15,7 +17,11 @@ export interface SemesterColumnProps {
   allTerms: AcademicTerm[];
   onRemoveCourse: (itemId: string) => void;
   onMoveCourse: (itemId: string, targetTermId: string, targetTermIndex: number) => void;
-  onDropCourse: (payload: { itemId?: string; courseId?: string; fromTermId?: string }, targetTermId: string, targetTermIndex: number) => void;
+  onDropCourse: (payload: DragCoursePayload, targetTermId: string, targetTermIndex: number) => void;
+  getActiveDragPayload?: () => DragCoursePayload | null;
+  onDragPayloadStart?: (payload: DragCoursePayload) => void;
+  onDragPayloadEnd?: () => void;
+  mentorDecisionsByCode?: Record<string, SessionSubjectDecision>;
   isReadOnly?: boolean;
 }
 
@@ -28,6 +34,10 @@ export const SemesterColumn: React.FC<SemesterColumnProps> = ({
   onRemoveCourse,
   onMoveCourse,
   onDropCourse,
+  getActiveDragPayload,
+  onDragPayloadStart,
+  onDragPayloadEnd,
+  mentorDecisionsByCode = {},
   isReadOnly = false,
 }) => {
   const [isDragOver, setIsDragOver] = useState(false);
@@ -52,15 +62,31 @@ export const SemesterColumn: React.FC<SemesterColumnProps> = ({
     loadBadgeText = 'Underload (12 min)';
   }
 
-  const handleDragOver = (e: React.DragEvent) => {
+  const handleDragEnter = (e: React.DragEvent) => {
     e.preventDefault();
     if (!isReadOnly) {
-      e.dataTransfer.dropEffect = 'move';
       setIsDragOver(true);
     }
   };
 
-  const handleDragLeave = () => {
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    if (!isReadOnly) {
+      try {
+        e.dataTransfer.dropEffect = 'move';
+      } catch {
+        // Synthetic drag events may expose read-only dataTransfer
+      }
+      if (!isDragOver) {
+        setIsDragOver(true);
+      }
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node)) {
+      return;
+    }
     setIsDragOver(false);
   };
 
@@ -69,22 +95,33 @@ export const SemesterColumn: React.FC<SemesterColumnProps> = ({
     setIsDragOver(false);
     if (isReadOnly) return;
 
+    let parsed: DragCoursePayload | null = null;
     try {
       const rawData =
-        e.dataTransfer.getData('application/json') ||
-        e.dataTransfer.getData('text/plain');
+        e.dataTransfer?.getData('application/json') ||
+        e.dataTransfer?.getData('text/plain');
       if (rawData) {
-        const parsed = JSON.parse(rawData);
-        onDropCourse(parsed, term.id, termIndex);
+        parsed = JSON.parse(rawData);
       }
     } catch {
-      // ignore invalid drag payloads
+      parsed = null;
+    }
+
+    if (!parsed && getActiveDragPayload) {
+      parsed = getActiveDragPayload();
+    }
+
+    onDragPayloadEnd?.();
+
+    if (parsed && (parsed.courseId || parsed.itemId)) {
+      onDropCourse(parsed, String(term.id), termIndex);
     }
   };
 
   return (
     <div
       className={`${styles.columnContainer} ${isDragOver ? styles.dragOver : ''}`}
+      onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -112,7 +149,7 @@ export const SemesterColumn: React.FC<SemesterColumnProps> = ({
         {items.length === 0 ? (
           <div className={styles.emptyState}>
             <span>No courses scheduled</span>
-            {!isReadOnly && <small>Drag course here or use "Move to Term"</small>}
+            {!isReadOnly && <small>Drag course here or use &ldquo;+ Add&rdquo;</small>}
           </div>
         ) : (
           items.map((it) => {
@@ -120,6 +157,8 @@ export const SemesterColumn: React.FC<SemesterColumnProps> = ({
               termStatus?.courses.find(
                 (c) => c.course_id === it.course || c.course_code === it.course_code
               );
+            const mentorDecision =
+              mentorDecisionsByCode[String(it.course_code || '').toUpperCase()];
 
             return (
               <div
@@ -127,15 +166,25 @@ export const SemesterColumn: React.FC<SemesterColumnProps> = ({
                 className={styles.courseCard}
                 draggable={!isReadOnly}
                 onDragStart={(e) => {
-                  const payload = JSON.stringify({
-                    itemId: it.id,
-                    courseId: it.course,
-                    fromTermId: term.id,
+                  const dragPayload: DragCoursePayload = {
+                    itemId: String(it.id),
+                    courseId: String(it.course),
+                    courseCode: it.course_code,
+                    fromTermId: String(term.id),
                     fromTermIndex: termIndex,
-                  });
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData('application/json', payload);
-                  e.dataTransfer.setData('text/plain', payload);
+                  };
+                  const serialized = JSON.stringify(dragPayload);
+                  onDragPayloadStart?.(dragPayload);
+                  try {
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('application/json', serialized);
+                    e.dataTransfer.setData('text/plain', serialized);
+                  } catch {
+                    // Shared ref fallback already populated via onDragPayloadStart
+                  }
+                }}
+                onDragEnd={() => {
+                  onDragPayloadEnd?.();
                 }}
                 data-testid={`plan-item-${it.course_code}`}
               >
@@ -148,6 +197,20 @@ export const SemesterColumn: React.FC<SemesterColumnProps> = ({
                 <p className={styles.courseTitle} title={it.course_title}>
                   {it.course_title}
                 </p>
+
+                {mentorDecision && (
+                  <div className={styles.courseEligibilityRow}>
+                    {mentorDecision.decision === 'ACCEPTED' ? (
+                      <span className={styles.eligibleBadge} title={mentorDecision.comment || 'Approved by mentor'}>
+                        ✓ Mentor Accepted
+                      </span>
+                    ) : (
+                      <span className={styles.ineligibleBadge} title={mentorDecision.comment || 'Rejected by mentor'}>
+                        ✕ Mentor Rejected
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {/* Simulation eligibility indicator */}
                 {courseSim && (
@@ -183,7 +246,10 @@ export const SemesterColumn: React.FC<SemesterColumnProps> = ({
 
                 {/* Accessible Action Controls */}
                 {!isReadOnly && (
-                  <div className={styles.cardActionRow}>
+                  <div
+                    className={styles.cardActionRow}
+                    onMouseDown={(e) => e.stopPropagation()}
+                  >
                     <select
                       className={styles.moveSelect}
                       aria-label={`Move ${it.course_code} to another term`}

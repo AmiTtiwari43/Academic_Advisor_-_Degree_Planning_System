@@ -1,6 +1,13 @@
 import { apiClient } from './client';
 import { PlanStatus, PlanVersionStatus } from './planning';
-import { CurriculumRectificationItem, CurriculumRectificationStatus } from '../types';
+import {
+  AdvisingSessionItem,
+  CourseEntryRef,
+  CurriculumRectificationItem,
+  CurriculumRectificationStatus,
+  MentorCourseGuidanceItem,
+  SessionSubjectDecision,
+} from '../types';
 
 export interface ReviewQueueItem {
   plan_id: string;
@@ -189,5 +196,78 @@ export const advisingApi = {
 
   deleteRectification: (id: string): Promise<void> => {
     return apiClient.delete<void>(`/api/v1/advising/rectifications/${id}/`);
+  },
+
+  fetchGuidance: (studentRecordId?: string): Promise<MentorCourseGuidanceItem[]> => {
+    return apiClient.get<MentorCourseGuidanceItem[]>('/api/v1/advising/guidance/', {
+      params: studentRecordId ? { student_record: studentRecordId } : undefined,
+    });
+  },
+
+  createGuidance: (payload: {
+    student_record: string;
+    title: string;
+    guidance_notes: string;
+    recommended_courses?: Array<CourseEntryRef | string>;
+    plan?: string;
+    target_term?: string | number;
+  }): Promise<MentorCourseGuidanceItem> => {
+    return apiClient.post<MentorCourseGuidanceItem>('/api/v1/advising/guidance/', payload);
+  },
+
+  updateGuidance: (
+    id: string,
+    payload: {
+      title?: string;
+      guidance_notes?: string;
+      recommended_courses?: Array<CourseEntryRef | string>;
+      is_acknowledged?: boolean;
+    }
+  ): Promise<MentorCourseGuidanceItem> => {
+    return apiClient.patch<MentorCourseGuidanceItem>(`/api/v1/advising/guidance/${id}/`, payload);
+  },
+
+  deleteGuidance: (id: string): Promise<void> => {
+    return apiClient.delete<void>(`/api/v1/advising/guidance/${id}/`);
+  },
+
+  fetchSessions: (params?: { student_record?: string; status?: string }): Promise<AdvisingSessionItem[]> => {
+    return apiClient.get<AdvisingSessionItem[]>('/api/v1/advising/sessions/', { params });
+  },
+
+  createSession: (payload: {
+    student_record?: string;
+    plan?: string;
+    purpose: string;
+    preferred_timing?: string;
+    selected_subjects?: Array<CourseEntryRef | string>;
+  }): Promise<AdvisingSessionItem> => {
+    return apiClient.post<AdvisingSessionItem>('/api/v1/advising/sessions/', payload);
+  },
+
+  acceptSession: (
+    id: string,
+    payload: {
+      scheduled_time: string;
+      room_number: string;
+      mentor_note?: string;
+    }
+  ): Promise<AdvisingSessionItem> => {
+    return apiClient.post<AdvisingSessionItem>(`/api/v1/advising/sessions/${id}/accept/`, payload);
+  },
+
+  completeSession: (
+    id: string,
+    payload: {
+      mentor_feedback: string;
+      subject_decisions?: SessionSubjectDecision[];
+      overall_decision?: 'ACCEPTED' | 'REJECTED';
+    }
+  ): Promise<AdvisingSessionItem> => {
+    return apiClient.post<AdvisingSessionItem>(`/api/v1/advising/sessions/${id}/complete/`, payload);
+  },
+
+  cancelSession: (id: string): Promise<AdvisingSessionItem> => {
+    return apiClient.post<AdvisingSessionItem>(`/api/v1/advising/sessions/${id}/cancel/`, {});
   },
 };
