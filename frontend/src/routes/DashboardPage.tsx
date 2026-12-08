@@ -1908,7 +1908,7 @@ export const DashboardPage: React.FC = () => {
 
           <div
             className={styles.actionCard}
-            onClick={() => navigate('/advising')}
+            onClick={() => navigate('/admin')}
             role="button"
             tabIndex={0}
           >
@@ -1917,14 +1917,14 @@ export const DashboardPage: React.FC = () => {
                 <Users size={20} />
               </div>
               <div className={styles.actionCardBody}>
-                <h3 className={styles.actionTitle}>Advising Operations</h3>
+                <h3 className={styles.actionTitle}>Directory &amp; Monitoring</h3>
                 <p className={styles.actionDesc}>
-                  Monitor advisor workloads, review queue backlogs, and plan approval turnarounds.
+                  Monitor faculty workloads, student results, courses, backlogs, and approve accounts.
                 </p>
               </div>
             </div>
             <div className={styles.actionCardFooter}>
-              <span>Advising System</span>
+              <span>Open Admin Panel</span>
               <ArrowRight size={14} />
             </div>
           </div>

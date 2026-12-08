@@ -629,3 +629,139 @@ def test_faculty_approval_coordinator_limits_hod_ten_cap_and_rectifications(sign
     assert CurriculumRectification.objects.filter(id=rect_id, status="RESOLVED").exists()
 
 
+
+
+@pytest.mark.django_db
+def test_admin_detail_inspection_for_student_and_faculty_with_search(signup_auth_setup):
+    from academic_records.models import (
+        StudentRecordStatus,
+        TranscriptEntry,
+        TranscriptEntryStatus,
+        VerificationStatus,
+    )
+    from accounts.models import AdvisorAssignment
+    from curriculum.models import Course
+
+    inst_a = signup_auth_setup["inst_a"]
+    term_a = signup_auth_setup["term_a"]
+    prog_a = signup_auth_setup["prog_a"]
+    cv_a = signup_auth_setup["cv_a"]
+
+    mentor_user = User.objects.create_user(
+        username="mentor_inspect",
+        email="rachel@sua.edu",
+        first_name="Rachel",
+        last_name="Kim",
+        password="StrongPassword123!",
+    )
+    mentor_mem = InstitutionMembership.objects.create(
+        user=mentor_user, institution=inst_a, role=Role.MENTOR, is_active=True
+    )
+    UserProfile.objects.create(
+        user=mentor_user,
+        registration_number="MNT-2026-0201",
+        phone_number="+1 (555) 200-1001",
+    )
+
+    student_user = User.objects.create_user(
+        username="stu_inspect",
+        email="marcus@sua.edu",
+        first_name="Marcus",
+        last_name="Vance",
+        password="StrongPassword123!",
+    )
+    stu_mem = InstitutionMembership.objects.create(
+        user=student_user, institution=inst_a, role=Role.STUDENT, is_active=True
+    )
+    UserProfile.objects.create(
+        user=student_user,
+        registration_number="STU-2026-0202",
+        phone_number="+1 (555) 200-2002",
+    )
+    stu_rec = StudentRecord.objects.create(
+        institution=inst_a,
+        student=student_user,
+        programme=prog_a,
+        pinned_curriculum=cv_a,
+        enrollment_term=term_a,
+        cached_cgpa=Decimal("5.75"),
+        cached_total_credits=Decimal("4.00"),
+        status=StudentRecordStatus.ACTIVE,
+    )
+    AdvisorAssignment.objects.create(
+        institution=inst_a,
+        advisor=mentor_mem,
+        student=stu_mem,
+        is_active=True,
+    )
+
+    c_pass = Course.objects.create(institution=inst_a, code="CS101", title="Intro Computing", credits=Decimal("4.00"))
+    c_fail = Course.objects.create(institution=inst_a, code="MATH101", title="Calculus I", credits=Decimal("4.00"))
+    c_withdrawn = Course.objects.create(institution=inst_a, code="CS102", title="Data Structures", credits=Decimal("4.00"))
+
+    TranscriptEntry.objects.create(
+        institution=inst_a,
+        student_record=stu_rec,
+        course=c_pass,
+        term=term_a,
+        grade="A",
+        credits_attempted=Decimal("4.00"),
+        credits_earned=Decimal("4.00"),
+        status=TranscriptEntryStatus.COMPLETED,
+        verification_status=VerificationStatus.VERIFIED,
+    )
+    TranscriptEntry.objects.create(
+        institution=inst_a,
+        student_record=stu_rec,
+        course=c_fail,
+        term=term_a,
+        grade="F",
+        credits_attempted=Decimal("4.00"),
+        credits_earned=Decimal("0.00"),
+        status=TranscriptEntryStatus.FAILED,
+        verification_status=VerificationStatus.VERIFIED,
+    )
+    TranscriptEntry.objects.create(
+        institution=inst_a,
+        student_record=stu_rec,
+        course=c_withdrawn,
+        term=term_a,
+        grade="W",
+        credits_attempted=Decimal("4.00"),
+        credits_earned=Decimal("0.00"),
+        status=TranscriptEntryStatus.WITHDRAWN,
+        verification_status=VerificationStatus.VERIFIED,
+    )
+
+    admin_client = APIClient()
+    admin_client.force_authenticate(user=signup_auth_setup["admin_a"])
+
+    # Search filter on list endpoint
+    search_res = admin_client.get("/api/auth/admin/users/?search=Marcus")
+    assert search_res.status_code == status.HTTP_200_OK
+    assert len(search_res.json()["students"]) == 1
+    assert search_res.json()["students"][0]["backlogs_count"] == 2
+
+    # Full Student detail endpoint (Result, Courses, Backlogs)
+    stu_detail_res = admin_client.get(f"/api/auth/admin/users/{stu_mem.id}/")
+    assert stu_detail_res.status_code == status.HTTP_200_OK
+    stu_body = stu_detail_res.json()
+    assert stu_body["student_detail"]["result"]["programme_code"] == "CS-BS"
+    assert stu_body["student_detail"]["result"]["backlogs_count"] == 2
+    assert len(stu_body["student_detail"]["courses"]["transcript"]) == 3
+    backlog_codes = {b["course_code"] for b in stu_body["student_detail"]["backlogs"]}
+    assert backlog_codes == {"MATH101", "CS102"}
+
+    # Full Faculty detail endpoint (Assigned students under them)
+    fac_detail_res = admin_client.get(f"/api/auth/admin/users/{mentor_mem.id}/")
+    assert fac_detail_res.status_code == status.HTTP_200_OK
+    fac_body = fac_detail_res.json()
+    assigned = fac_body["faculty_detail"]["assigned_students"]
+    assert len(assigned) == 1
+    assert assigned[0]["student_username"] == "stu_inspect"
+    assert assigned[0]["backlogs_count"] == 2
+
+    # Student cannot call admin detail inspection endpoint
+    stu_client = APIClient()
+    stu_client.force_authenticate(user=student_user)
+    assert stu_client.get(f"/api/auth/admin/users/{stu_mem.id}/").status_code == status.HTTP_403_FORBIDDEN

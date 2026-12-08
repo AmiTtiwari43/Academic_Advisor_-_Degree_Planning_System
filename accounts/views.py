@@ -38,6 +38,7 @@ from accounts.serializers import (
     UserMeSerializer,
     UserProfileSerializer,
     serialize_governance_memberships,
+    serialize_governance_user_detail,
 )
 from accounts.services import (
     approve_signup_request,
@@ -666,6 +667,26 @@ class GovernanceUserListCreateView(APIView):
                 qs = qs.filter(role=role_filter)
 
         items = serialize_governance_memberships(qs)
+        search = (request.query_params.get("search") or "").strip().lower()
+        if search:
+            items = [
+                u
+                for u in items
+                if any(
+                    search in (val or "").lower()
+                    for val in (
+                        u.get("username"),
+                        u.get("first_name"),
+                        u.get("last_name"),
+                        f"{u.get('first_name', '')} {u.get('last_name', '')}",
+                        u.get("preferred_name"),
+                        u.get("email"),
+                        u.get("registration_number"),
+                        u.get("programme_code"),
+                        u.get("programme_name"),
+                    )
+                )
+            ]
         if self.mentors_only:
             return Response(items, status=status.HTTP_200_OK)
 
@@ -756,6 +777,30 @@ class GovernanceUserDetailView(APIView):
         ).exists():
             return None
         return target
+
+    def get(self, request, membership_id):
+        target = self._get_target(request, membership_id)
+        if not target:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        has_access = (
+            can_manage_mentors(request.user, target.institution)
+            if self.mentors_only
+            else can_approve_signup_requests(request.user, target.institution)
+        )
+        if not has_access:
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+
+        if self.mentors_only and target.role not in MENTOR_ROLES:
+            return Response(
+                {"detail": "HODs can only view Mentor / Faculty Advisor accounts."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        return Response(
+            serialize_governance_user_detail(target),
+            status=status.HTTP_200_OK,
+        )
 
     def patch(self, request, membership_id):
         target = self._get_target(request, membership_id)

@@ -132,8 +132,18 @@ export interface DemoAcademicSummary {
 export interface GovernanceAssignedStudent {
   assignment_id: string;
   student_membership_id: string;
+  student_user_id?: string;
   student_username: string;
   student_name: string;
+  registration_number?: string;
+  email?: string;
+  phone_number?: string;
+  programme_code?: string | null;
+  programme_name?: string | null;
+  cgpa?: number | null;
+  earned_credits?: number | null;
+  backlogs_count?: number;
+  overall_risk_level?: string | null;
 }
 
 export interface GovernanceUserItem {
@@ -167,8 +177,132 @@ export interface GovernanceUserItem {
   programme_code: string | null;
   cgpa: number | null;
   earned_credits: number | null;
+  backlogs_count?: number;
+  overall_risk_level?: string | null;
   reviewed_plans_count: number;
   created_at: string;
+}
+
+export interface GovernanceStudentResultSummary {
+  student_record_id: string;
+  status: string;
+  programme_name: string | null;
+  programme_code: string | null;
+  curriculum_version: string | null;
+  enrollment_term: string | null;
+  expected_graduation_term: string | null;
+  cgpa: number;
+  min_cgpa_required: number;
+  earned_credits: number;
+  in_progress_credits: number;
+  required_credits: number;
+  remaining_credits: number;
+  completion_percentage: number;
+  is_degree_satisfied: boolean;
+  overall_risk_level: string | null;
+  risk_summary: string;
+  completed_courses_count: number;
+  in_progress_courses_count: number;
+  planned_courses_count: number;
+  backlogs_count: number;
+}
+
+export interface GovernanceStudentCourseEntry {
+  id: string;
+  course_code: string;
+  course_title: string;
+  term_code: string;
+  term_name: string;
+  credits_attempted: number;
+  credits_earned: number;
+  grade: string;
+  status: string;
+  verification_status: string;
+  attempt_number: number;
+}
+
+export interface GovernancePlannedCourseItem {
+  id: string;
+  course_code: string;
+  course_title: string;
+  credits: number;
+  term_code: string;
+  term_index: number;
+}
+
+export interface GovernanceStudentBacklogItem {
+  id: string;
+  course_id: string;
+  course_code: string;
+  course_title: string;
+  term_code: string;
+  grade: string;
+  credits: number;
+  status: string;
+  attempt_number: number;
+  reason: string;
+  retaking_term: string | null;
+  retake_status: string;
+  is_cleared: boolean;
+}
+
+export interface GovernanceStudentDetail {
+  result: GovernanceStudentResultSummary;
+  courses: {
+    transcript: GovernanceStudentCourseEntry[];
+    planned: GovernancePlannedCourseItem[];
+    transfer_credits: {
+      id: string;
+      course_code: string;
+      course_title: string;
+      source_institution: string;
+      credits: number;
+      grade: string;
+      is_verified: boolean;
+    }[];
+    exemptions: {
+      id: string;
+      course_code: string;
+      course_title: string;
+      reason: string;
+    }[];
+    active_plan_name: string | null;
+    active_plan_status: string | null;
+  };
+  backlogs: GovernanceStudentBacklogItem[];
+  cleared_backlogs: GovernanceStudentBacklogItem[];
+}
+
+export interface GovernanceFacultyDetail {
+  assigned_students_count: number;
+  mentor_capacity_max: number;
+  assigned_students: GovernanceAssignedStudent[];
+  reviewed_plans_count: number;
+  recent_reviews: {
+    id: string;
+    plan_name: string;
+    version_number: number;
+    student_username: string;
+    student_name: string;
+    action: string;
+    to_status: string;
+    comments: string;
+    created_at: string;
+  }[];
+  rectifications: {
+    id: string;
+    title: string;
+    suggestion: string;
+    status: string;
+    student_username: string;
+    student_name: string;
+    created_at: string;
+  }[];
+}
+
+export interface GovernanceUserDetailResponse extends GovernanceUserItem {
+  student_detail: GovernanceStudentDetail | null;
+  faculty_detail: GovernanceFacultyDetail | null;
 }
 
 export interface GovernanceUsersResponse {

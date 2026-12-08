@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ShieldCheck, UserPlus, Users, GraduationCap, Clock } from 'lucide-react';
 import { authApi } from '../api/auth';
 import { useAuth } from '../context/AuthContext';
@@ -9,6 +9,7 @@ import {
   Dialog,
   Input,
   PageHeader,
+  SectionSearchBar,
   Select,
   Skeleton,
   Table,
@@ -17,6 +18,12 @@ import {
   ToastProps,
 } from '../components';
 import {
+  AdminFacultyDetailPanel,
+  AdminMonitoringCharts,
+  AdminStudentDetailPanel,
+} from '../components/admin/AdminInspectorPanels';
+import {
+  GovernanceUserDetailResponse,
   GovernanceUserItem,
   GovernanceUsersResponse,
   Role,
@@ -54,6 +61,12 @@ export const AdminDashboardPage: React.FC = () => {
   const [data, setData] = useState<GovernanceUsersResponse | null>(null);
   const [signUpRequests, setSignUpRequests] = useState<SignUpRequestItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+  const [selectedFacultyId, setSelectedFacultyId] = useState<string | null>(null);
+  const [detailCache, setDetailCache] = useState<Record<string, GovernanceUserDetailResponse>>({});
+  const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Omit<ToastProps, 'onClose'>[]>([]);
 
   // Create / Edit User Dialog state
@@ -91,6 +104,7 @@ export const AdminDashboardPage: React.FC = () => {
       ]);
       setData(govRes);
       setSignUpRequests(Array.isArray(reqsRes) ? reqsRes : []);
+      setDetailCache({});
     } catch (err) {
       const { message } = extractApiError(err, 'Failed to load institutional directory.');
       addToast({ type: 'danger', title: 'Load Failed', message });
@@ -102,6 +116,144 @@ export const AdminDashboardPage: React.FC = () => {
   useEffect(() => {
     loadAllData();
   }, [loadAllData]);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const matchesSearch = useCallback(
+    (fields: Array<string | null | undefined>) => {
+      if (!normalizedQuery) return true;
+      return fields.some((val) => (val || '').toLowerCase().includes(normalizedQuery));
+    },
+    [normalizedQuery]
+  );
+
+  const coordinators = useMemo(() => data?.coordinators || [], [data]);
+  const faculty = useMemo(() => data?.faculty || [], [data]);
+  const students = useMemo(() => data?.students || [], [data]);
+  const pendingReqs = useMemo(
+    () => signUpRequests.filter((r) => r.status === 'PENDING'),
+    [signUpRequests]
+  );
+
+  const filteredSignUpRequests = useMemo(
+    () =>
+      signUpRequests.filter((r) =>
+        matchesSearch([
+          r.username,
+          r.first_name,
+          r.last_name,
+          `${r.first_name} ${r.last_name}`,
+          r.email,
+          r.requested_role,
+          r.registration_number,
+        ])
+      ),
+    [signUpRequests, matchesSearch]
+  );
+
+  const filteredCoordinators = useMemo(
+    () =>
+      coordinators.filter((u) =>
+        matchesSearch([
+          u.username,
+          u.first_name,
+          u.last_name,
+          `${u.first_name} ${u.last_name}`,
+          u.preferred_name,
+          u.email,
+          u.registration_number,
+        ])
+      ),
+    [coordinators, matchesSearch]
+  );
+
+  const filteredFaculty = useMemo(
+    () =>
+      faculty.filter((u) =>
+        matchesSearch([
+          u.username,
+          u.first_name,
+          u.last_name,
+          `${u.first_name} ${u.last_name}`,
+          u.preferred_name,
+          u.email,
+          u.registration_number,
+          u.role,
+        ])
+      ),
+    [faculty, matchesSearch]
+  );
+
+  const filteredStudents = useMemo(
+    () =>
+      students.filter((u) =>
+        matchesSearch([
+          u.username,
+          u.first_name,
+          u.last_name,
+          `${u.first_name} ${u.last_name}`,
+          u.preferred_name,
+          u.email,
+          u.registration_number,
+          u.programme_code,
+          u.programme_name,
+        ])
+      ),
+    [students, matchesSearch]
+  );
+
+  // Sync active selection automatically when list loads or admin searches
+  useEffect(() => {
+    if (filteredStudents.length === 0) {
+      if (normalizedQuery) setSelectedStudentId(null);
+      return;
+    }
+    if (!selectedStudentId || !filteredStudents.some((s) => s.membership_id === selectedStudentId)) {
+      setSelectedStudentId(filteredStudents[0].membership_id);
+    }
+  }, [filteredStudents, selectedStudentId, normalizedQuery]);
+
+  useEffect(() => {
+    if (filteredFaculty.length === 0) {
+      if (normalizedQuery) setSelectedFacultyId(null);
+      return;
+    }
+    if (!selectedFacultyId || !filteredFaculty.some((f) => f.membership_id === selectedFacultyId)) {
+      setSelectedFacultyId(filteredFaculty[0].membership_id);
+    }
+  }, [filteredFaculty, selectedFacultyId, normalizedQuery]);
+
+  const loadUserDetail = useCallback(
+    async (membershipId: string) => {
+      if (!membershipId || detailCache[membershipId]) return;
+      setDetailLoadingId(membershipId);
+      setDetailError(null);
+      try {
+        const detailRes = await authApi.getGovernanceUserDetail(membershipId);
+        if (detailRes && detailRes.membership_id) {
+          setDetailCache((prev) => ({ ...prev, [membershipId]: detailRes }));
+        }
+      } catch (err) {
+        const { message } = extractApiError(err, 'Unable to load detailed academic profile.');
+        setDetailError(message);
+      } finally {
+        setDetailLoadingId((prev) => (prev === membershipId ? null : prev));
+      }
+    },
+    [detailCache]
+  );
+
+  useEffect(() => {
+    if (activeTab === 'students' && selectedStudentId) {
+      loadUserDetail(selectedStudentId);
+    }
+  }, [activeTab, selectedStudentId, loadUserDetail]);
+
+  useEffect(() => {
+    if (activeTab === 'faculty' && selectedFacultyId) {
+      loadUserDetail(selectedFacultyId);
+    }
+  }, [activeTab, selectedFacultyId, loadUserDetail]);
 
   const openCreateDialog = (defaultRole: Exclude<Role, 'ADMIN'>) => {
     setEditingUser(null);
@@ -304,10 +456,15 @@ export const AdminDashboardPage: React.FC = () => {
     );
   }
 
-  const coordinators = data?.coordinators || [];
-  const faculty = data?.faculty || [];
-  const students = data?.students || [];
-  const pendingReqs = signUpRequests.filter((r) => r.status === 'PENDING');
+  const selectedStudentSummary =
+    filteredStudents.find((s) => s.membership_id === selectedStudentId) ||
+    students.find((s) => s.membership_id === selectedStudentId) ||
+    null;
+
+  const selectedFacultySummary =
+    filteredFaculty.find((f) => f.membership_id === selectedFacultyId) ||
+    faculty.find((f) => f.membership_id === selectedFacultyId) ||
+    null;
 
   const signUpColumns: Column<SignUpRequestItem>[] = [
     { key: 'username', header: 'Username', sortable: true },
@@ -406,7 +563,33 @@ export const AdminDashboardPage: React.FC = () => {
     {
       key: 'first_name',
       header: 'Faculty Member',
-      render: (item) => `${item.first_name} ${item.last_name}`.trim() || item.username,
+      render: (item) => {
+        const displayName = `${item.first_name} ${item.last_name}`.trim() || item.username;
+        const isSelected = selectedFacultyId === item.membership_id;
+        return (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setSelectedFacultyId(item.membership_id)}
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                color: '#0E7490',
+                fontWeight: 700,
+                textDecoration: 'underline',
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              {displayName}
+            </button>
+            {isSelected && (
+              <Badge variant="info" size="sm">Viewing</Badge>
+            )}
+          </div>
+        );
+      },
     },
     { key: 'email', header: 'Email' },
     { key: 'phone_number', header: 'Phone', render: (item) => item.phone_number || '—' },
@@ -470,7 +653,33 @@ export const AdminDashboardPage: React.FC = () => {
     {
       key: 'first_name',
       header: 'Student',
-      render: (item) => `${item.first_name} ${item.last_name}`.trim() || item.username,
+      render: (item) => {
+        const displayName = `${item.first_name} ${item.last_name}`.trim() || item.username;
+        const isSelected = selectedStudentId === item.membership_id;
+        return (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setSelectedStudentId(item.membership_id)}
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                color: '#0E7490',
+                fontWeight: 700,
+                textDecoration: 'underline',
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              {displayName}
+            </button>
+            {isSelected && (
+              <Badge variant="info" size="sm">Viewing</Badge>
+            )}
+          </div>
+        );
+      },
     },
     { key: 'email', header: 'Email' },
     { key: 'phone_number', header: 'Phone', render: (item) => item.phone_number || '—' },
@@ -481,6 +690,15 @@ export const AdminDashboardPage: React.FC = () => {
         item.programme_code
           ? `${item.programme_code} (${(item.cgpa ?? 0).toFixed(2)} CGPA)`
           : 'Unenrolled',
+    },
+    {
+      key: 'backlogs_count',
+      header: 'Backlogs',
+      render: (item) => (
+        <Badge variant={(item.backlogs_count ?? 0) > 0 ? 'danger' : 'success'} size="sm">
+          {item.backlogs_count ?? 0}
+        </Badge>
+      ),
     },
     {
       key: 'assigned_mentor',
@@ -568,15 +786,56 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
       </div>
 
+      <AdminMonitoringCharts students={filteredStudents} faculty={filteredFaculty} />
+
+      <div style={{ marginBottom: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <SectionSearchBar
+          id="admin-directory-search"
+          value={searchQuery}
+          onChange={setSearchQuery}
+          placeholder="Search student or faculty by name, username, email, ID (STU/MNT/FAC), or programme..."
+          aria-label="Search students, faculty, and coordinators"
+          badgeCount={
+            activeTab === 'students'
+              ? filteredStudents.length
+              : activeTab === 'faculty'
+                ? filteredFaculty.length
+                : activeTab === 'coordinators'
+                  ? filteredCoordinators.length
+                  : filteredSignUpRequests.length
+          }
+        />
+        {normalizedQuery && (
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', fontSize: '0.82rem', color: '#475569' }}>
+            <span>Quick jump:</span>
+            {filteredStudents.length > 0 && (
+              <Button size="sm" variant={activeTab === 'students' ? 'primary' : 'outline'} onClick={() => setActiveTab('students')}>
+                Students ({filteredStudents.length})
+              </Button>
+            )}
+            {filteredFaculty.length > 0 && (
+              <Button size="sm" variant={activeTab === 'faculty' ? 'primary' : 'outline'} onClick={() => setActiveTab('faculty')}>
+                Faculty &amp; HODs ({filteredFaculty.length})
+              </Button>
+            )}
+            {filteredCoordinators.length > 0 && (
+              <Button size="sm" variant={activeTab === 'coordinators' ? 'primary' : 'outline'} onClick={() => setActiveTab('coordinators')}>
+                Coordinators ({filteredCoordinators.length})
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+
       <div style={{ marginBottom: '20px' }}>
         <Tabs
           activeTab={activeTab}
           onChange={(tab) => setActiveTab(tab as typeof activeTab)}
           tabs={[
-            { id: 'approvals', label: `Pending Sign-Ups (${pendingReqs.length})` },
-            { id: 'coordinators', label: `Coordinators (${coordinators.length})` },
-            { id: 'faculty', label: `Faculty & HODs (${faculty.length})` },
-            { id: 'students', label: `Students (${students.length})` },
+            { id: 'approvals', label: `Pending Sign-Ups (${normalizedQuery ? filteredSignUpRequests.filter((r) => r.status === 'PENDING').length : pendingReqs.length})` },
+            { id: 'coordinators', label: `Coordinators (${filteredCoordinators.length})` },
+            { id: 'faculty', label: `Faculty & HODs (${filteredFaculty.length})` },
+            { id: 'students', label: `Students (${filteredStudents.length})` },
           ]}
         />
       </div>
@@ -593,7 +852,7 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
           <Table<SignUpRequestItem>
             columns={signUpColumns}
-            data={signUpRequests}
+            data={filteredSignUpRequests}
             keyExtractor={(item) => item.id}
             caption="Pending and processed institutional sign-up requests"
           />
@@ -614,7 +873,7 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
           <Table<GovernanceUserItem>
             columns={coordinatorColumns}
-            data={coordinators}
+            data={filteredCoordinators}
             keyExtractor={(item) => item.membership_id}
             caption="University coordinators directory"
           />
@@ -622,40 +881,62 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {activeTab === 'faculty' && (
-        <div className={styles.cardContainer}>
-          <div className={styles.cardHeader}>
-            <div>
-              <h3 className={styles.cardTitle}>Faculty Members (HODs &amp; Mentors)</h3>
-              <span className={styles.cardSubtitle}>
-                Approve, promote to HOD, keep as Mentor, revoke access, or update profile details.
-              </span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          <div className={styles.cardContainer}>
+            <div className={styles.cardHeader}>
+              <div>
+                <h3 className={styles.cardTitle}>Faculty Members (HODs &amp; Mentors)</h3>
+                <span className={styles.cardSubtitle}>
+                  Click any faculty name or search above to inspect their profile, review history, and assigned students.
+                </span>
+              </div>
             </div>
+            <Table<GovernanceUserItem>
+              columns={facultyColumns}
+              data={filteredFaculty}
+              keyExtractor={(item) => item.membership_id}
+              caption="Faculty and HOD directory"
+            />
           </div>
-          <Table<GovernanceUserItem>
-            columns={facultyColumns}
-            data={faculty}
-            keyExtractor={(item) => item.membership_id}
-            caption="Faculty and HOD directory"
-          />
+
+          {selectedFacultySummary && (
+            <AdminFacultyDetailPanel
+              selectedSummary={selectedFacultySummary}
+              detail={detailCache[selectedFacultySummary.membership_id] || null}
+              isLoading={detailLoadingId === selectedFacultySummary.membership_id}
+              detailError={detailError}
+            />
+          )}
         </div>
       )}
 
       {activeTab === 'students' && (
-        <div className={styles.cardContainer}>
-          <div className={styles.cardHeader}>
-            <div>
-              <h3 className={styles.cardTitle}>Student Profiles &amp; Records</h3>
-              <span className={styles.cardSubtitle}>
-                Full student directory with Registration IDs, degree programmes, CGPA, and assigned mentors.
-              </span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          <div className={styles.cardContainer}>
+            <div className={styles.cardHeader}>
+              <div>
+                <h3 className={styles.cardTitle}>Student Profiles &amp; Records</h3>
+                <span className={styles.cardSubtitle}>
+                  Click any student name or search above to inspect full results, courses, and backlogs.
+                </span>
+              </div>
             </div>
+            <Table<GovernanceUserItem>
+              columns={studentColumns}
+              data={filteredStudents}
+              keyExtractor={(item) => item.membership_id}
+              caption="Students directory"
+            />
           </div>
-          <Table<GovernanceUserItem>
-            columns={studentColumns}
-            data={students}
-            keyExtractor={(item) => item.membership_id}
-            caption="Students directory"
-          />
+
+          {selectedStudentSummary && (
+            <AdminStudentDetailPanel
+              selectedSummary={selectedStudentSummary}
+              detail={detailCache[selectedStudentSummary.membership_id] || null}
+              isLoading={detailLoadingId === selectedStudentSummary.membership_id}
+              detailError={detailError}
+            />
+          )}
         </div>
       )}
 

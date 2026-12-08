@@ -3,6 +3,7 @@ import {
   AdvisorAssignmentItem,
   GovernanceCreateUserPayload,
   GovernanceUpdateUserPayload,
+  GovernanceUserDetailResponse,
   GovernanceUserItem,
   GovernanceUsersResponse,
   InstitutionSummary,
@@ -74,6 +75,9 @@ export const authApi = {
 
   getGovernanceUsers: () =>
     apiClient.get<GovernanceUsersResponse>('/api/auth/admin/users/'),
+
+  getGovernanceUserDetail: (membershipId: string) =>
+    apiClient.get<GovernanceUserDetailResponse>(`/api/auth/admin/users/${membershipId}/`),
 
   createGovernanceUser: (payload: GovernanceCreateUserPayload) =>
     apiClient.post<GovernanceUserItem>('/api/auth/admin/users/', payload),

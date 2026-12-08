@@ -99,12 +99,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const { unifiedRole, activeRole, user } = useAuth();
   const role: UnifiedRole = unifiedRole || 'STUDENT';
+  const isStrictAdmin =
+    activeRole === 'ADMIN' || (!activeRole && Boolean(user?.is_superuser));
   const canOpenAdminDirectory =
-    activeRole === 'ADMIN' || activeRole === 'COORDINATOR' || Boolean(user?.is_superuser);
+    isStrictAdmin || activeRole === 'COORDINATOR';
 
   const visibleNavItems = ALL_NAV_ITEMS.filter((item) => {
     if (item.to === '/admin') {
       return canOpenAdminDirectory;
+    }
+    if (isStrictAdmin && ['/advising', '/plan', '/audit', '/careers'].includes(item.to)) {
+      return false;
     }
     return item.allowedUnifiedRoles.includes(role);
   });
