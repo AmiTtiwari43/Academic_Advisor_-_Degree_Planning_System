@@ -91,8 +91,11 @@ from planning.models import (
     PlanReviewDecision, ReviewAction, OverrideEvent, OverrideType, PlanAuditLog
 )
 from advising.models import (
+    AdvisingSession,
+    AdvisingSessionStatus,
     CurriculumRectification,
     CurriculumRectificationStatus,
+    MentorCourseGuidance,
     StudentRiskProfile,
     OverallRiskLevel,
     RiskSeverity,
@@ -1847,6 +1850,316 @@ def seed_database():
     print(f"✓ HOD Curriculum Rectifications: {CurriculumRectification.objects.filter(institution=inst).count()} suggestions logged", flush=True)
 
     # -------------------------------------------------------------------------
+    # 19. MENTOR COURSE GUIDANCE & ADVISING SESSIONS (Full Session Lifecycle)
+    # -------------------------------------------------------------------------
+    alex_draft_plan, _ = Plan.objects.get_or_create(
+        institution=inst,
+        student_record=alex_rec,
+        name="Alex's Spring 2027 Interactive Draft",
+        defaults={
+            "curriculum_version": curriculums["CS-BS"],
+            "is_primary": False,
+            "status": PlanStatus.DRAFT,
+        },
+    )
+    alex_draft_plan.status = PlanStatus.DRAFT
+    alex_draft_plan.is_primary = False
+    alex_draft_plan.save()
+    PlanItem.objects.filter(plan=alex_draft_plan).delete()
+    for pos, c_code in enumerate(["CS330", "CS410", "DS301"]):
+        PlanItem.objects.create(
+            institution=inst,
+            plan=alex_draft_plan,
+            course=courses[c_code],
+            planned_term=terms["SP2027"],
+            term_index=1,
+            position=pos,
+        )
+
+    MentorCourseGuidance.objects.filter(institution=inst).delete()
+    guid_alex = MentorCourseGuidance.objects.create(
+        institution=inst,
+        student_record=alex_rec,
+        mentor=advisor_alice,
+        plan=alex_plan,
+        target_term=terms["SP2027"],
+        title="Spring 2027 Cloud & Systems Course Guidance",
+        recommended_courses=[
+            {
+                "course_id": str(courses["CS330"].id),
+                "course_code": "CS330",
+                "course_title": courses["CS330"].title,
+            },
+            {
+                "course_id": str(courses["CS410"].id),
+                "course_code": "CS410",
+                "course_title": courses["CS410"].title,
+            },
+            {
+                "course_id": str(courses["DS301"].id),
+                "course_code": "DS301",
+                "course_title": courses["DS301"].title,
+            },
+        ],
+        guidance_notes=(
+            "Prioritize CS330 and CS410 in Spring 2027 to build distributed systems prerequisites "
+            "before your senior capstone sequence, and pair DS301 for balanced elective breadth."
+        ),
+        is_acknowledged=False,
+    )
+    guid_marcus = MentorCourseGuidance.objects.create(
+        institution=inst,
+        student_record=marcus_rec,
+        mentor=advisor_alice,
+        plan=marcus_plan,
+        target_term=terms["FA2026"],
+        title="Academic Recovery & Foundation Retake Guidance",
+        recommended_courses=[
+            {
+                "course_id": str(courses["MATH101"].id),
+                "course_code": "MATH101",
+                "course_title": courses["MATH101"].title,
+            },
+            {
+                "course_id": str(courses["CS102"].id),
+                "course_code": "CS102",
+                "course_title": courses["CS102"].title,
+            },
+        ],
+        guidance_notes=(
+            "Repeat MATH101 first and keep total credits at 13 this term so your CGPA recovers above 6.50."
+        ),
+        is_acknowledged=True,
+    )
+    guid_chloe = MentorCourseGuidance.objects.create(
+        institution=inst,
+        student_record=students["student_chloe"]["record"],
+        mentor=mentor_rachel,
+        plan=chloe_plan,
+        target_term=terms["SP2027"],
+        title="Freshman Honors Sequence Recommendation",
+        recommended_courses=[
+            {
+                "course_id": str(courses["CS201"].id),
+                "course_code": "CS201",
+                "course_title": courses["CS201"].title,
+            },
+            {
+                "course_id": str(courses["MATH205"].id),
+                "course_code": "MATH205",
+                "course_title": courses["MATH205"].title,
+            },
+        ],
+        guidance_notes=(
+            "Pair CS201 Discrete Structures with MATH205 Linear Algebra in Spring 2027 to stay ahead of the honors track."
+        ),
+        is_acknowledged=False,
+    )
+    print(
+        f"✓ Mentor Course Guidance: {MentorCourseGuidance.objects.filter(institution=inst).count()} personalized course guidance plans created",
+        flush=True,
+    )
+
+    AdvisingSession.objects.filter(institution=inst).delete()
+    now_ts = timezone.now()
+    sess_alex_acc = AdvisingSession.objects.create(
+        institution=inst,
+        student_record=alex_rec,
+        mentor=advisor_alice,
+        plan=alex_plan,
+        purpose="Review Spring 2027 technical electives (CS330, CS410, DS301) and cloud engineering track.",
+        preferred_timing="Thu 2:30 PM - 3:30 PM",
+        selected_subjects=[
+            {
+                "course_id": str(courses["CS330"].id),
+                "course_code": "CS330",
+                "course_title": courses["CS330"].title,
+                "term_code": "SP2027",
+                "credits": float(courses["CS330"].credits),
+            },
+            {
+                "course_id": str(courses["CS410"].id),
+                "course_code": "CS410",
+                "course_title": courses["CS410"].title,
+                "term_code": "SP2027",
+                "credits": float(courses["CS410"].credits),
+            },
+            {
+                "course_id": str(courses["DS301"].id),
+                "course_code": "DS301",
+                "course_title": courses["DS301"].title,
+                "term_code": "SP2027",
+                "credits": float(courses["DS301"].credits),
+            },
+        ],
+        status=AdvisingSessionStatus.ACCEPTED,
+        scheduled_time="2026-12-10 14:30",
+        room_number="AUST CS-Block Room 304B",
+        mentor_note="Bring your draft elective list and prerequisite checklist.",
+        accepted_at=now_ts,
+    )
+    sess_marcus_req = AdvisingSession.objects.create(
+        institution=inst,
+        student_record=marcus_rec,
+        mentor=advisor_alice,
+        plan=marcus_plan,
+        purpose="Request advising session to finalize MATH101 retake schedule and Spring recovery courses.",
+        preferred_timing="Fri 11:00 AM",
+        selected_subjects=[
+            {
+                "course_id": str(courses["MATH101"].id),
+                "course_code": "MATH101",
+                "course_title": courses["MATH101"].title,
+                "term_code": "FA2026",
+                "credits": float(courses["MATH101"].credits),
+            },
+            {
+                "course_id": str(courses["SE201"].id),
+                "course_code": "SE201",
+                "course_title": courses["SE201"].title,
+                "term_code": "SP2027",
+                "credits": float(courses["SE201"].credits),
+            },
+        ],
+        status=AdvisingSessionStatus.REQUESTED,
+    )
+    sess_jordan_comp = AdvisingSession.objects.create(
+        institution=inst,
+        student_record=students["student_jordan"]["record"],
+        mentor=advisor_alice,
+        plan=jordan_plan,
+        purpose="Senior cybersecurity concentration course selection sign-off.",
+        preferred_timing="Mon 2:00 PM",
+        selected_subjects=[
+            {
+                "course_id": str(courses["CS430"].id),
+                "course_code": "CS430",
+                "course_title": courses["CS430"].title,
+                "term_code": "FA2027",
+                "credits": float(courses["CS430"].credits),
+            },
+            {
+                "course_id": str(courses["CS440"].id),
+                "course_code": "CS440",
+                "course_title": courses["CS440"].title,
+                "term_code": "SP2028",
+                "credits": float(courses["CS440"].credits),
+            },
+        ],
+        status=AdvisingSessionStatus.COMPLETED,
+        scheduled_time="2026-12-03 14:00",
+        room_number="AUST CS-Block Room 302A",
+        mentor_note="Approved override discussion.",
+        accepted_at=now_ts,
+        mentor_feedback=(
+            "Approved CS430 Information Security for your cybersecurity concentration; "
+            "defer CS440 to your final capstone term so workload remains balanced."
+        ),
+        subject_decisions=[
+            {
+                "course_id": str(courses["CS430"].id),
+                "course_code": "CS430",
+                "course_title": courses["CS430"].title,
+                "term_code": "FA2027",
+                "decision": "ACCEPTED",
+                "comment": "Cleared via prerequisite override.",
+            },
+            {
+                "course_id": str(courses["CS440"].id),
+                "course_code": "CS440",
+                "course_title": courses["CS440"].title,
+                "term_code": "SP2028",
+                "decision": "REJECTED",
+                "comment": "Defer to final term to avoid 19-credit overload.",
+            },
+        ],
+        overall_subjects_decision="PARTIAL",
+        completed_at=now_ts,
+    )
+    print(
+        f"✓ Advising Sessions: {AdvisingSession.objects.filter(institution=inst).count()} advising sessions seeded across REQUESTED / ACCEPTED / COMPLETED states",
+        flush=True,
+    )
+
+    session_notifs = [
+        (
+            students["student_alex"]["user"],
+            NotificationEventType.MENTOR_COURSE_GUIDANCE,
+            f"notif-seed-guid-{guid_alex.id}",
+            f"Mentor Course Guidance: {guid_alex.title}",
+            "Dr. Alice Chen shared Spring 2027 course recommendations (CS330, CS410, DS301).",
+            {"guidance_id": str(guid_alex.id)},
+            ReadStatus.UNREAD,
+        ),
+        (
+            students["student_alex"]["user"],
+            NotificationEventType.ADVISING_SESSION_ACCEPTED,
+            f"notif-seed-sess-acc-{sess_alex_acc.id}",
+            f"Session Confirmed: {sess_alex_acc.scheduled_time} | Room {sess_alex_acc.room_number}",
+            (
+                f"Dr. Alice Chen accepted your advising session. "
+                f"Time: {sess_alex_acc.scheduled_time} | Room No: {sess_alex_acc.room_number}."
+            ),
+            {
+                "session_id": str(sess_alex_acc.id),
+                "scheduled_time": sess_alex_acc.scheduled_time,
+                "room_number": sess_alex_acc.room_number,
+            },
+            ReadStatus.UNREAD,
+        ),
+        (
+            advisor_alice,
+            NotificationEventType.ADVISING_SESSION_REQUESTED,
+            f"notif-seed-sess-req-{sess_marcus_req.id}",
+            "Advising Session Request: Marcus Vance",
+            "Marcus Vance applied for an advising session (2 selected subject(s)): MATH101 retake and recovery schedule.",
+            {"session_id": str(sess_marcus_req.id)},
+            ReadStatus.UNREAD,
+        ),
+        (
+            students["student_jordan"]["user"],
+            NotificationEventType.ADVISING_SESSION_COMPLETED,
+            f"notif-seed-sess-comp-{sess_jordan_comp.id}",
+            "Advising Session Completed: Feedback & Subject Review",
+            "Dr. Alice Chen completed your advising session (1 accepted, 1 rejected subject(s)) and shared feedback.",
+            {"session_id": str(sess_jordan_comp.id)},
+            ReadStatus.READ,
+        ),
+        (
+            students["student_chloe"]["user"],
+            NotificationEventType.MENTOR_COURSE_GUIDANCE,
+            f"notif-seed-guid-{guid_chloe.id}",
+            f"Mentor Course Guidance: {guid_chloe.title}",
+            "Rachel Lin shared Freshman Honors course recommendations (CS201, MATH205).",
+            {"guidance_id": str(guid_chloe.id)},
+            ReadStatus.UNREAD,
+        ),
+        (
+            students["student_marcus"]["user"],
+            NotificationEventType.MENTOR_COURSE_GUIDANCE,
+            f"notif-seed-guid-{guid_marcus.id}",
+            f"Mentor Course Guidance: {guid_marcus.title}",
+            "Dr. Alice Chen shared academic recovery guidance (MATH101, CS102).",
+            {"guidance_id": str(guid_marcus.id)},
+            ReadStatus.READ,
+        ),
+    ]
+    for recip_u, ev_t, d_key, subj, prev, pld, rd_s in session_notifs:
+        Notification.objects.update_or_create(
+            institution=inst,
+            deduplication_key=d_key,
+            defaults={
+                "recipient": recip_u,
+                "event_type": ev_t,
+                "subject": subj,
+                "preview": prev,
+                "payload": pld,
+                "delivery_status": DeliveryStatus.DELIVERED,
+                "read_status": rd_s,
+            },
+        )
+
+    # -------------------------------------------------------------------------
     # TABLE SUMMARY VERIFICATION
     # -------------------------------------------------------------------------
     print("=" * 80, flush=True)
@@ -1862,6 +2175,8 @@ def seed_database():
         ("Sign-Up Requests", SignUpRequest),
         ("Advisor Assignments", AdvisorAssignment),
         ("Curriculum Rectifications", CurriculumRectification),
+        ("Mentor Course Guidance", MentorCourseGuidance),
+        ("Advising Sessions", AdvisingSession),
         ("Programmes", Programme),
         ("Curriculum Versions", CurriculumVersion),
         ("Credit Categories", CreditCategory),
