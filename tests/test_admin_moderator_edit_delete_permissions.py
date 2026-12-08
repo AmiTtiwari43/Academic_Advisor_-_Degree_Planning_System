@@ -547,3 +547,87 @@ def test_student_cannot_edit_or_delete_risk_acknowledgments_and_cross_tenant_mod
         foreign_client.delete(f"/api/v1/courses/{edit_delete_setup['course_a'].id}/").status_code
         == status.HTTP_404_NOT_FOUND
     )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("actor_key", ["student", "advisor", "coord", "admin", "moderator"])
+def test_all_profiles_can_add_move_and_remove_plan_courses_via_both_url_styles(
+    edit_delete_setup, actor_key
+):
+    inst_a = edit_delete_setup["inst_a"]
+    student_rec = edit_delete_setup["student_rec"]
+    term_a = edit_delete_setup["term_a"]
+    course_a = edit_delete_setup["course_a"]
+
+    term_b = AcademicTerm.objects.create(
+        institution=inst_a,
+        code="2027-SPRING",
+        name="Spring 2027",
+        season=TermSeason.SPRING,
+        year=2027,
+        start_date=datetime.date(2027, 1, 15),
+        end_date=datetime.date(2027, 5, 15),
+    )
+
+    rg = RequirementGroup.objects.create(
+        institution=inst_a,
+        curriculum_version=edit_delete_setup["curr_pub"],
+        name="Core",
+        group_type=RequirementGroupType.MANDATORY,
+        min_credits=Decimal("4.00"),
+    )
+    from curriculum.models import RequirementGroupCourse
+
+    RequirementGroupCourse.objects.get_or_create(
+        requirement_group=rg, course=course_a, defaults={"is_mandatory": True}
+    )
+
+    plan = Plan.objects.create(
+        institution=inst_a,
+        student_record=student_rec,
+        curriculum_version=edit_delete_setup["curr_pub"],
+        name=f"Plan-{actor_key}",
+        status=PlanStatus.DRAFT,
+    )
+
+    client = APIClient()
+    client.force_authenticate(user=edit_delete_setup[actor_key])
+
+    # Test underscored add_course, move_course, remove_course aliases
+    add_res = client.post(
+        f"/api/v1/plans/{plan.id}/add_course/",
+        {"course_id": str(course_a.id), "planned_term_id": term_a.id, "term_index": 1},
+        format="json",
+    )
+    assert add_res.status_code == status.HTTP_201_CREATED
+    item_id = add_res.json()["id"]
+
+    move_res = client.post(
+        f"/api/v1/plans/{plan.id}/move_course/",
+        {"plan_item_id": item_id, "target_term_id": term_b.id, "target_term_index": 2},
+        format="json",
+    )
+    assert move_res.status_code == status.HTTP_200_OK
+    assert move_res.json()["term_index"] == 2
+
+    rem_res = client.post(
+        f"/api/v1/plans/{plan.id}/remove_course/",
+        {"plan_item_id": item_id},
+        format="json",
+    )
+    assert rem_res.status_code == status.HTTP_204_NO_CONTENT
+
+    # Also test hyphenated add-course / remove-course
+    add_h = client.post(
+        f"/api/v1/plans/{plan.id}/add-course/",
+        {"course_id": str(course_a.id), "planned_term_id": term_a.id, "term_index": 1},
+        format="json",
+    )
+    assert add_h.status_code == status.HTTP_201_CREATED
+    rem_h = client.post(
+        f"/api/v1/plans/{plan.id}/remove-course/",
+        {"plan_item_id": add_h.json()["id"]},
+        format="json",
+    )
+    assert rem_h.status_code == status.HTTP_204_NO_CONTENT
+

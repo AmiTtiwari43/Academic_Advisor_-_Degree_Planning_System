@@ -572,4 +572,57 @@ describe('DegreePlannerPage Component', () => {
       expect(planningApi.deletePlan).toHaveBeenCalledWith('plan-1');
     });
   });
+
+  it('supports drag-and-drop of catalog courses and moving planned items between semesters', async () => {
+    renderComponent();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('catalog-card-CS102')).toBeInTheDocument();
+      expect(screen.getByTestId('semester-column-SP2027')).toBeInTheDocument();
+    });
+
+    const store: Record<string, string> = {};
+    const mockDataTransfer = {
+      effectAllowed: '',
+      dropEffect: '',
+      setData: (type: string, val: string) => {
+        store[type] = val;
+      },
+      getData: (type: string) => store[type] || '',
+    };
+
+    // Drag CS102 from catalog drawer and drop into Spring 2027
+    fireEvent.dragStart(screen.getByTestId('catalog-card-CS102'), {
+      dataTransfer: mockDataTransfer,
+    });
+    fireEvent.dragOver(screen.getByTestId('semester-column-SP2027'), {
+      dataTransfer: mockDataTransfer,
+    });
+    fireEvent.drop(screen.getByTestId('semester-column-SP2027'), {
+      dataTransfer: mockDataTransfer,
+    });
+
+    await waitFor(() => {
+      expect(planningApi.addCourseToPlan).toHaveBeenCalledWith('plan-1', {
+        course: 'c-102',
+        planned_term: 'term-2',
+        term_index: 2,
+      });
+    });
+
+    // Drag existing CS101 from Fall 2026 and drop into Spring 2027
+    fireEvent.dragStart(screen.getByTestId('plan-item-CS101'), {
+      dataTransfer: mockDataTransfer,
+    });
+    fireEvent.drop(screen.getByTestId('semester-column-SP2027'), {
+      dataTransfer: mockDataTransfer,
+    });
+
+    await waitFor(() => {
+      expect(planningApi.moveCourseInPlan).toHaveBeenCalledWith('plan-1', 'item-1', {
+        target_term: 'term-2',
+        target_term_index: 2,
+      });
+    });
+  });
 });

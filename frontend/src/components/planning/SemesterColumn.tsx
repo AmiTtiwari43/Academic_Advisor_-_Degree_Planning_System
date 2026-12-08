@@ -55,6 +55,7 @@ export const SemesterColumn: React.FC<SemesterColumnProps> = ({
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     if (!isReadOnly) {
+      e.dataTransfer.dropEffect = 'move';
       setIsDragOver(true);
     }
   };
@@ -69,7 +70,9 @@ export const SemesterColumn: React.FC<SemesterColumnProps> = ({
     if (isReadOnly) return;
 
     try {
-      const rawData = e.dataTransfer.getData('application/json');
+      const rawData =
+        e.dataTransfer.getData('application/json') ||
+        e.dataTransfer.getData('text/plain');
       if (rawData) {
         const parsed = JSON.parse(rawData);
         onDropCourse(parsed, term.id, termIndex);
@@ -124,15 +127,15 @@ export const SemesterColumn: React.FC<SemesterColumnProps> = ({
                 className={styles.courseCard}
                 draggable={!isReadOnly}
                 onDragStart={(e) => {
-                  e.dataTransfer.setData(
-                    'application/json',
-                    JSON.stringify({
-                      itemId: it.id,
-                      courseId: it.course,
-                      fromTermId: term.id,
-                      fromTermIndex: termIndex,
-                    })
-                  );
+                  const payload = JSON.stringify({
+                    itemId: it.id,
+                    courseId: it.course,
+                    fromTermId: term.id,
+                    fromTermIndex: termIndex,
+                  });
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('application/json', payload);
+                  e.dataTransfer.setData('text/plain', payload);
                 }}
                 data-testid={`plan-item-${it.course_code}`}
               >

@@ -94,10 +94,37 @@ class PlanViewSet(viewsets.ModelViewSet):
         return PlanSerializer
 
     def _get_user_institution(self) -> Institution:
-        membership = self.request.user.institution_memberships.select_related("institution").first()
-        if not membership:
-            raise PermissionDenied("User has no institution membership.")
-        return membership.institution
+        header_inst = self.request.headers.get("X-Institution-ID")
+        if header_inst:
+            if self.request.user.is_superuser:
+                inst = Institution.objects.filter(id=header_inst, is_active=True).first()
+                if inst:
+                    return inst
+            else:
+                mem = (
+                    self.request.user.institution_memberships.filter(
+                        institution_id=header_inst, is_active=True
+                    )
+                    .select_related("institution")
+                    .first()
+                )
+                if mem:
+                    return mem.institution
+
+        membership = (
+            self.request.user.institution_memberships.filter(is_active=True)
+            .select_related("institution")
+            .first()
+        )
+        if membership:
+            return membership.institution
+
+        if self.request.user.is_superuser:
+            inst = Institution.objects.filter(is_active=True).first()
+            if inst:
+                return inst
+
+        raise PermissionDenied("User has no institution membership.")
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
@@ -715,10 +742,15 @@ class WhatIfSimulationView(GenericAPIView):
         serializer = WhatIfPayloadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        membership = request.user.institution_memberships.first()
-        if not membership:
+        membership = request.user.institution_memberships.filter(is_active=True).first()
+        if membership:
+            inst = membership.institution
+        elif request.user.is_superuser:
+            inst = Institution.objects.filter(is_active=True).first()
+            if not inst:
+                raise PermissionDenied("No active institution found.")
+        else:
             raise PermissionDenied("User has no institution membership.")
-        inst = membership.institution
 
         student_rec = StudentRecord.objects.filter(
             id=serializer.validated_data["student_record_id"],
@@ -763,8 +795,14 @@ class AdvisorQueueView(GenericAPIView):
 
     @extend_schema(responses={200: ReviewQueueItemSerializer(many=True)})
     def get(self, request, *args, **kwargs):
-        membership = request.user.institution_memberships.first()
-        if not membership:
+        membership = request.user.institution_memberships.filter(is_active=True).first()
+        if membership:
+            inst = membership.institution
+        elif request.user.is_superuser:
+            inst = Institution.objects.filter(is_active=True).first()
+            if not inst:
+                raise PermissionDenied("No active institution found.")
+        else:
             raise PermissionDenied("User does not belong to any institution.")
 
         status_filter = request.query_params.get("status")
@@ -772,7 +810,7 @@ class AdvisorQueueView(GenericAPIView):
 
         queue = get_advisor_review_queue(
             user=request.user,
-            institution=membership.institution,
+            institution=inst,
             status_filter=status_filter,
             programme_filter=programme_filter,
         )

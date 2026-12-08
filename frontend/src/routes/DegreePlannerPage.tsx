@@ -20,7 +20,7 @@ import { useAuth } from '../context/AuthContext';
 import styles from './DegreePlannerPage.module.css';
 
 export const DegreePlannerPage: React.FC = () => {
-  const { user, isModerator } = useAuth();
+  const { user, isModerator, isMentor } = useAuth();
   const [studentRecords, setStudentRecords] = useState<StudentRecord[]>([]);
   const [selectedRecordId, setSelectedRecordId] = useState<string>('');
   const [studentFilterQuery, setStudentFilterQuery] = useState('');
@@ -353,6 +353,9 @@ export const DegreePlannerPage: React.FC = () => {
     targetTermIndex: number
   ) => {
     if (payload.itemId) {
+      if (payload.fromTermId && String(payload.fromTermId) === String(targetTermId)) {
+        return;
+      }
       handleMoveCourse(payload.itemId, targetTermId, targetTermIndex);
     } else if (payload.courseId) {
       handleAddCourse(payload.courseId, targetTermId, targetTermIndex);
@@ -641,7 +644,7 @@ export const DegreePlannerPage: React.FC = () => {
             onSubmitPlan={() => setSubmitDialogOpen(true)}
             onOpenWhatIf={() => setWhatIfModalOpen(true)}
             onOpenVersions={() => setDiffModalOpen(true)}
-            isReadOnly={activePlan.status === 'SUBMITTED'}
+            isReadOnly={activePlan.status === 'SUBMITTED' && !isModerator && !isMentor}
           />
 
           {/* Planner Two-Column Grid & Course Drawer */}
@@ -654,7 +657,7 @@ export const DegreePlannerPage: React.FC = () => {
                 onRemoveCourse={handleRemoveCourse}
                 onMoveCourse={handleMoveCourse}
                 onDropCourse={handleDropCourse}
-                isReadOnly={activePlan.status === 'SUBMITTED'}
+                isReadOnly={activePlan.status === 'SUBMITTED' && !isModerator && !isMentor}
               />
             </div>
 
@@ -663,7 +666,7 @@ export const DegreePlannerPage: React.FC = () => {
               plannedCourseCodes={plannedCourseCodes}
               terms={academicTerms}
               onAddCourse={handleAddCourse}
-              isReadOnly={activePlan.status === 'SUBMITTED'}
+              isReadOnly={activePlan.status === 'SUBMITTED' && !isModerator && !isMentor}
             />
           </div>
         </>

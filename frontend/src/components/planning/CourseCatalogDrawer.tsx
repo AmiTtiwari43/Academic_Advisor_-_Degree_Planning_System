@@ -78,13 +78,13 @@ export const CourseCatalogDrawer: React.FC<CourseCatalogDrawerProps> = ({
                 className={`${styles.catalogCard} ${isPlanned ? styles.alreadyPlanned : ''}`}
                 draggable={!isReadOnly}
                 onDragStart={(e) => {
-                  e.dataTransfer.setData(
-                    'application/json',
-                    JSON.stringify({
-                      courseId: c.id,
-                      courseCode: c.code,
-                    })
-                  );
+                  const payload = JSON.stringify({
+                    courseId: c.id,
+                    courseCode: c.code,
+                  });
+                  e.dataTransfer.effectAllowed = 'copyMove';
+                  e.dataTransfer.setData('application/json', payload);
+                  e.dataTransfer.setData('text/plain', payload);
                 }}
                 data-testid={`catalog-card-${c.code}`}
               >
