@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AssistantDrawer } from '../AssistantDrawer';
 import { assistantApi, AssistantResponse, AssistantCapabilities } from '../../../api/assistant';
+import * as authContext from '../../../context/AuthContext';
 
 const mockCapabilities: AssistantCapabilities = {
   supported_query_types: [
@@ -54,6 +55,7 @@ function renderWithClient(ui: React.ReactElement) {
 
 describe('AssistantDrawer', () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     vi.spyOn(assistantApi, 'getCapabilities').mockResolvedValue(mockCapabilities);
   });
@@ -157,5 +159,61 @@ describe('AssistantDrawer', () => {
         screen.getByText('Active institutional context required.')
       ).toBeInTheDocument();
     });
+  });
+
+  it('customizes title, suggestions, and badge for Admin, Coordinator, HOD, and Mentor roles', async () => {
+    vi.spyOn(authContext, 'useAuth').mockReturnValue({
+      user: {
+        id: '1',
+        username: 'admin_super',
+        email: 'registrar@aust.edu',
+        first_name: 'Arthur',
+        last_name: 'Pendelton',
+        preferred_name: 'Arthur',
+        phone_number: '+1 (555) 019-2831',
+        memberships: [],
+        is_staff: true,
+        is_superuser: true,
+      },
+      activeMembership: {
+        id: 'm-admin',
+        institution_id: 'inst-aust',
+        institution_name: 'Aurelia University of Science & Technology',
+        institution_code: 'AUST',
+        role: 'ADMIN',
+        is_active: true,
+      },
+      activeRole: 'ADMIN',
+      unifiedRole: 'MODERATOR',
+      isModerator: true,
+      isAuthenticated: true,
+      isLoading: false,
+      login: vi.fn(),
+      logout: vi.fn(),
+      switchMembership: vi.fn(),
+      hasRole: vi.fn(),
+      refreshUser: vi.fn(),
+    });
+
+    vi.spyOn(assistantApi, 'getCapabilities').mockResolvedValue({
+      ...mockCapabilities,
+      role: 'ADMIN',
+      assistant_title: 'Admin Operations AI',
+      assistant_subtitle: 'Directory Governance, Sign-Up Approvals & Monitoring',
+      welcome_title: 'Institutional Administration & Monitoring Assistant',
+      suggested_prompts: [
+        'Show university directory counts across roles',
+        'List pending faculty sign-up requests awaiting approval',
+      ],
+    });
+
+    renderWithClient(<AssistantDrawer isOpen={true} onClose={vi.fn()} />);
+
+    expect(await screen.findByText('Admin Operations AI')).toBeInTheDocument();
+    expect(screen.getByText('ADMIN')).toBeInTheDocument();
+    expect(
+      screen.getByText('Show university directory counts across roles')
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Can I take CS201 next semester?')).not.toBeInTheDocument();
   });
 });

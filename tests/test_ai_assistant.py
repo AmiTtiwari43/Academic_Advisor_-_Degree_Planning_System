@@ -473,3 +473,111 @@ class TestCurriculumAIAssistantGrounding:
         assert TranscriptEntry.objects.count() == pre_transcript_count
         assert Plan.objects.count() == pre_plan_count
         assert PlanReviewDecision.objects.count() == pre_decision_count
+
+
+@pytest.mark.django_db
+class TestRoleCustomizedAIAssistant:
+    """Verifies AI capabilities, scoping, and responses are customized per institutional role."""
+
+    def test_capabilities_customized_across_roles(self, assistant_setup):
+        inst1 = assistant_setup["inst1"]
+        student1 = assistant_setup["student1"]
+        advisor1 = assistant_setup["advisor1"]
+        coord1 = assistant_setup["coord1"]
+
+        hod_user = User.objects.create_user(username="hod_test_ai", password="password123")
+        InstitutionMembership.objects.create(
+            user=hod_user, institution=inst1, role=Role.HOD, is_active=True
+        )
+        admin_user = User.objects.create_user(username="admin_test_ai", password="password123")
+        InstitutionMembership.objects.create(
+            user=admin_user, institution=inst1, role=Role.ADMIN, is_active=True
+        )
+
+        role_expectations = [
+            (student1, "STUDENT", "Academic AI Advisor"),
+            (advisor1, "MENTOR", "Mentor AI Copilot"),
+            (hod_user, "HOD", "HOD Departmental AI"),
+            (coord1, "COORDINATOR", "Coordinator AI Assistant"),
+            (admin_user, "ADMIN", "Admin Operations AI"),
+        ]
+
+        for actor, expected_role, expected_title in role_expectations:
+            client = APIClient()
+            client.force_authenticate(user=actor)
+            res = client.get("/api/v1/assistant/capabilities/")
+            assert res.status_code == status.HTTP_200_OK
+            body = res.json()
+            assert body["role"] == expected_role
+            assert body["assistant_title"] == expected_title
+            assert len(body["suggested_prompts"]) >= 3
+
+    def test_role_specific_query_responses_and_boundaries(self, assistant_setup):
+        inst1 = assistant_setup["inst1"]
+        advisor1 = assistant_setup["advisor1"]
+        coord1 = assistant_setup["coord1"]
+        student1 = assistant_setup["student1"]
+
+        hod_user = User.objects.create_user(username="hod_ai_q", password="password123")
+        InstitutionMembership.objects.create(
+            user=hod_user, institution=inst1, role=Role.HOD, is_active=True
+        )
+        admin_user = User.objects.create_user(username="admin_ai_q", password="password123")
+        InstitutionMembership.objects.create(
+            user=admin_user, institution=inst1, role=Role.ADMIN, is_active=True
+        )
+
+        # Mentor/Advisor only sees assigned student (alex_student) and NOT unassigned (bob_student)
+        adv_client = APIClient()
+        adv_client.force_authenticate(user=advisor1)
+        adv_res = adv_client.post(
+            "/api/v1/assistant/query/",
+            {"prompt": "Summarize my assigned students and their CGPA"},
+        )
+        assert adv_res.status_code == status.HTTP_200_OK
+        assert "Mentor Copilot Summary" in adv_res.json()["answer"]
+        assert "alex_student" in adv_res.json()["answer"]
+        assert "bob_student" not in adv_res.json()["answer"]
+
+        # HOD gets departmental mentor capacity (max 10) overview
+        hod_client = APIClient()
+        hod_client.force_authenticate(user=hod_user)
+        hod_res = hod_client.post(
+            "/api/v1/assistant/query/",
+            {"prompt": "Show mentor capacity utilization (max 10 students)"},
+        )
+        assert hod_res.status_code == status.HTTP_200_OK
+        assert "Departmental Mentor Capacity" in hod_res.json()["answer"]
+        assert "/ 10" in hod_res.json()["answer"]
+
+        # Coordinator gets programme & curriculum overview
+        coord_client = APIClient()
+        coord_client.force_authenticate(user=coord1)
+        coord_res = coord_client.post(
+            "/api/v1/assistant/query/",
+            {"prompt": "Summarize active programmes and curriculum versions"},
+        )
+        assert coord_res.status_code == status.HTTP_200_OK
+        assert "Programme & Curriculum Catalog Overview" in coord_res.json()["answer"]
+        assert "CS-BS" in coord_res.json()["answer"]
+
+        # Admin gets institutional directory counts across roles
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=admin_user)
+        admin_res = admin_client.post(
+            "/api/v1/assistant/query/",
+            {"prompt": "Show university directory counts across roles"},
+        )
+        assert admin_res.status_code == status.HTTP_200_OK
+        assert "Institutional Directory & Faculty Load" in admin_res.json()["answer"]
+        assert "Coordinators:" in admin_res.json()["answer"]
+
+        # Student asking generic prompt NEVER leaks Admin/HOD directory counts
+        stu_client = APIClient()
+        stu_client.force_authenticate(user=student1)
+        stu_res = stu_client.post(
+            "/api/v1/assistant/query/",
+            {"prompt": "Show university directory counts across roles"},
+        )
+        assert stu_res.status_code == status.HTTP_200_OK
+        assert "Institutional Directory & Faculty Load" not in stu_res.json()["answer"]

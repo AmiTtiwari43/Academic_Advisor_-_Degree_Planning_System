@@ -242,6 +242,68 @@ def build_student_dynamic_chunks(student_context: Dict[str, Any]) -> List[RAGChu
     return chunks
 
 
+def build_role_dynamic_chunks(student_context: Dict[str, Any]) -> List[RAGChunk]:
+    """Constructs authorized RAG chunks tailored to Mentor, HOD, Coordinator, or Admin roles."""
+    chunks: List[RAGChunk] = []
+    overview = student_context.get("role_overview") or {}
+    user_role = student_context.get("user_role", "STUDENT")
+    if not overview or user_role == "STUDENT":
+        return chunks
+
+    if user_role in ("ADVISOR", "MENTOR"):
+        assigned = overview.get("assigned_students", [])
+        summary_lines = [
+            f"{s['name']} ({s['programme_code']}): CGPA {s['cgpa']:.2f}, Backlogs {s['backlogs_count']}, Risk {s['risk_level']}"
+            for s in assigned
+        ]
+        chunks.append(
+            RAGChunk(
+                chunk_id="role_mentor_advisees",
+                category="ROLE_OVERVIEW",
+                title="Mentor Assigned Advisee Roster",
+                content=(
+                    f"Assigned Advisees ({len(assigned)} / {overview.get('mentor_capacity_max', 10)} max):\n"
+                    + ("\n".join(summary_lines) if summary_lines else "No assigned advisees.")
+                ),
+                metadata={"role": user_role},
+            )
+        )
+        pending = overview.get("pending_review_plans", [])
+        if pending:
+            chunks.append(
+                RAGChunk(
+                    chunk_id="role_mentor_pending_reviews",
+                    category="ROLE_OVERVIEW",
+                    title="Advisee Plans Pending Review",
+                    content="; ".join([f"{p['student_name']} ({p['plan_name']} - {p['status']})" for p in pending]),
+                    metadata={"role": user_role},
+                )
+            )
+    else:
+        counts = overview.get("directory_counts", {})
+        loads = overview.get("faculty_loads", [])
+        flagged = overview.get("flagged_students", [])
+        pending_reqs = overview.get("pending_signup_requests", [])
+        chunks.append(
+            RAGChunk(
+                chunk_id=f"role_{user_role.lower()}_governance",
+                category="ROLE_OVERVIEW",
+                title=f"{user_role} Institutional Monitoring Summary",
+                content=(
+                    f"Directory Counts — Coordinators: {counts.get('coordinators', 0)}, "
+                    f"HODs: {counts.get('hods', 0)}, Mentors/Advisors: {counts.get('mentors', 0)}, "
+                    f"Students: {counts.get('students', 0)} (Avg CGPA: {overview.get('avg_cgpa', 0):.2f}).\n"
+                    f"Pending Non-Student Sign-Up Approvals: {len(pending_reqs)}.\n"
+                    f"Flagged Backlog / High-Risk Students: {len(flagged)}.\n"
+                    f"Active Mentors Tracked: {len(loads)} (10-student cap enforced)."
+                ),
+                metadata={"role": user_role},
+            )
+        )
+
+    return chunks
+
+
 def build_catalog_chunks(catalog_courses: List[Dict[str, Any]]) -> List[RAGChunk]:
     """Creates chunks for catalog courses with their prerequisite rules."""
     chunks = []
@@ -333,9 +395,15 @@ def retrieve_rag_context(
 ) -> List[RAGChunk]:
     """
     Retrieves the top-k most relevant RAG knowledge chunks for a query.
-    Uses in-memory scoring with TTL-based query caching for sub-millisecond retrieval.
+    Uses in-memory scoring with role- and tenant-isolated TTL query caching.
     """
-    cache_key = f"{student_context.get('student_record', {}).get('username', 'anon')}_{query.strip().lower()}"
+    student_rec = student_context.get("student_record") or {}
+    cache_key = (
+        f"{student_context.get('institution_code', 'inst')}_"
+        f"{student_context.get('user_role', 'STUDENT')}_"
+        f"{student_context.get('actor_username', 'anon')}_"
+        f"{student_rec.get('username', 'none')}_{query.strip().lower()}"
+    )
     now = time.time()
 
     # Check cache
@@ -348,6 +416,7 @@ def retrieve_rag_context(
     corpus: List[RAGChunk] = []
     corpus.extend(STATIC_POLICY_CHUNKS)
     corpus.extend(build_student_dynamic_chunks(student_context))
+    corpus.extend(build_role_dynamic_chunks(student_context))
     corpus.extend(build_catalog_chunks(student_context.get("catalog_courses", [])))
 
     query_tokens = _tokenize(query)

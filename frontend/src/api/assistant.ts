@@ -19,6 +19,13 @@ export interface AssistantResponse {
 }
 
 export interface AssistantCapabilities {
+  role?: string;
+  assistant_title?: string;
+  assistant_subtitle?: string;
+  welcome_title?: string;
+  welcome_description?: string;
+  input_placeholder?: string;
+  suggested_prompts?: string[];
   supported_query_types: string[];
   disclaimer: string;
   grounding_sources: string[];

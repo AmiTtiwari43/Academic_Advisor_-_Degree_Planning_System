@@ -30,6 +30,13 @@ class AssistantResponseSerializer(serializers.Serializer):
 
 
 class AssistantCapabilitiesSerializer(serializers.Serializer):
+    role = serializers.CharField(required=False)
+    assistant_title = serializers.CharField(required=False)
+    assistant_subtitle = serializers.CharField(required=False)
+    welcome_title = serializers.CharField(required=False)
+    welcome_description = serializers.CharField(required=False)
+    input_placeholder = serializers.CharField(required=False)
+    suggested_prompts = serializers.ListField(child=serializers.CharField(), required=False)
     supported_query_types = serializers.ListField(child=serializers.CharField())
     disclaimer = serializers.CharField()
     grounding_sources = serializers.ListField(child=serializers.CharField())

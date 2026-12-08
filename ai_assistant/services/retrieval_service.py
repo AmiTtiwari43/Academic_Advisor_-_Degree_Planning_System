@@ -10,12 +10,26 @@ from academic_records.models import (
     TranscriptEntryStatus,
     VerificationStatus,
 )
-from accounts.models import AdvisorAssignment, Role
+from accounts.models import (
+    AdvisorAssignment,
+    InstitutionMembership,
+    Role,
+    SignUpRequest,
+    SignUpRequestStatus,
+)
+from accounts.serializers import _analyze_student_backlogs
+from advising.models import CurriculumRectification
 from career_mapping.models import StudentCareerPreference
-from curriculum.models import Course, CurriculumVersion, PrerequisiteRule
+from curriculum.models import (
+    Course,
+    CurriculumStatus,
+    CurriculumVersion,
+    PrerequisiteRule,
+    Programme,
+)
 from degree_audit.services.audit_service import run_degree_audit
 from institutions.models import Institution
-from planning.models import Plan
+from planning.models import Plan, PlanStatus
 
 
 def get_authorized_context(
@@ -33,9 +47,12 @@ def get_authorized_context(
     ).first()
 
     if not membership:
-        raise PermissionDenied("User is not an active member of this institution.")
-
-    user_role = membership.role
+        if getattr(user, "is_superuser", False):
+            user_role = Role.ADMIN
+        else:
+            raise PermissionDenied("User is not an active member of this institution.")
+    else:
+        user_role = membership.role
 
     # 1. Resolve authorized StudentRecord
     target_student_rec: Optional[StudentRecord] = None
@@ -52,7 +69,7 @@ def get_authorized_context(
             if not target_student_rec or str(target_student_rec.id) != str(student_record_id):
                 raise PermissionDenied("Students may not access records of other students.")
 
-    elif user_role == Role.ADVISOR:
+    elif user_role in (Role.ADVISOR, Role.MENTOR):
         if student_record_id:
             target_student_rec = get_object_or_404(
                 StudentRecord,
@@ -69,7 +86,7 @@ def get_authorized_context(
             if not is_assigned:
                 raise PermissionDenied("Advisor is not assigned to this student.")
 
-    elif user_role in (Role.COORDINATOR, Role.ADMIN, Role.HOD):
+    elif user_role in (Role.COORDINATOR, Role.ADMIN, Role.HOD, Role.MODERATOR):
         if student_record_id:
             target_student_rec = get_object_or_404(
                 StudentRecord,
@@ -82,6 +99,7 @@ def get_authorized_context(
         "institution_code": institution.code,
         "institution_name": institution.name,
         "user_role": user_role,
+        "actor_username": user.username,
         "student_record": None,
         "assigned_advisor": None,
         "pinned_curriculum": None,
@@ -94,7 +112,172 @@ def get_authorized_context(
         "career_preferences": [],
         "catalog_courses": [],
         "prerequisite_rules": [],
+        "role_overview": {},
     }
+
+    # 2B. Populate role-scoped operational context when non-student roles query without a specific student record
+    if user_role in (Role.ADVISOR, Role.MENTOR):
+        assigned_student_uids = list(
+            AdvisorAssignment.objects.filter(
+                institution=institution,
+                advisor__user=user,
+                is_active=True,
+            ).values_list("student__user_id", flat=True)
+        )
+        assigned_recs = list(
+            StudentRecord.objects.filter(
+                institution=institution,
+                student_id__in=assigned_student_uids,
+            )
+            .select_related("student", "student__profile", "programme", "risk_profile")
+            .prefetch_related("transcript_entries__course", "transcript_entries__term")
+        )
+        advisees_summary = []
+        for rec in assigned_recs:
+            prof = getattr(rec.student, "profile", None)
+            active_bl, _ = _analyze_student_backlogs(list(rec.transcript_entries.all()))
+            rp = getattr(rec, "risk_profile", None)
+            advisees_summary.append({
+                "student_record_id": str(rec.id),
+                "username": rec.student.username,
+                "name": rec.student.get_full_name() or rec.student.username,
+                "registration_number": prof.registration_number if prof else "",
+                "programme_code": rec.programme.code if rec.programme else "",
+                "cgpa": float(rec.cached_cgpa),
+                "earned_credits": float(rec.cached_total_credits),
+                "backlogs_count": len(active_bl),
+                "backlog_courses": [b["course_code"] for b in active_bl],
+                "risk_level": rp.overall_risk_level if rp else "LOW",
+            })
+        pending_plans = list(
+            Plan.objects.filter(
+                institution=institution,
+                student_record__student_id__in=assigned_student_uids,
+                status__in=[PlanStatus.SUBMITTED, PlanStatus.RESUBMITTED, PlanStatus.UNDER_REVIEW],
+            ).select_related("student_record__student")
+        )
+        context_data["role_overview"] = {
+            "assigned_students_count": len(advisees_summary),
+            "mentor_capacity_max": 10,
+            "assigned_students": advisees_summary,
+            "pending_review_plans": [
+                {
+                    "plan_name": p.name,
+                    "status": p.status,
+                    "student_name": p.student_record.student.get_full_name() or p.student_record.student.username,
+                }
+                for p in pending_plans
+            ],
+        }
+
+    elif user_role in (Role.HOD, Role.COORDINATOR, Role.ADMIN, Role.MODERATOR):
+        active_memberships = list(
+            InstitutionMembership.objects.filter(
+                institution=institution, is_active=True
+            ).select_related("user")
+        )
+        role_counts = {
+            "coordinators": sum(1 for m in active_memberships if m.role == Role.COORDINATOR),
+            "hods": sum(1 for m in active_memberships if m.role == Role.HOD),
+            "mentors": sum(1 for m in active_memberships if m.role in (Role.MENTOR, Role.ADVISOR)),
+            "students": sum(1 for m in active_memberships if m.role == Role.STUDENT),
+        }
+        mentor_mems = [m for m in active_memberships if m.role in (Role.MENTOR, Role.ADVISOR)]
+        assignments = list(
+            AdvisorAssignment.objects.filter(
+                institution=institution, is_active=True
+            ).select_related("advisor__user", "student__user")
+        )
+        assigned_counts_by_mentor: dict = {}
+        assigned_student_ids = set()
+        for aa in assignments:
+            assigned_counts_by_mentor[aa.advisor_id] = assigned_counts_by_mentor.get(aa.advisor_id, 0) + 1
+            assigned_student_ids.add(aa.student_id)
+
+        faculty_loads = [
+            {
+                "username": m.user.username,
+                "name": m.user.get_full_name() or m.user.username,
+                "role": m.role,
+                "assigned_students_count": assigned_counts_by_mentor.get(m.id, 0),
+                "capacity_max": 10,
+            }
+            for m in mentor_mems
+        ]
+
+        all_stu_recs = list(
+            StudentRecord.objects.filter(institution=institution)
+            .select_related("student", "student__profile", "programme", "risk_profile")
+            .prefetch_related("transcript_entries__course", "transcript_entries__term")
+        )
+        flagged_students = []
+        avg_cgpa = 0.0
+        if all_stu_recs:
+            avg_cgpa = round(
+                sum(float(r.cached_cgpa) for r in all_stu_recs) / len(all_stu_recs), 2
+            )
+        for rec in all_stu_recs:
+            active_bl, _ = _analyze_student_backlogs(list(rec.transcript_entries.all()))
+            rp = getattr(rec, "risk_profile", None)
+            risk_lvl = rp.overall_risk_level if rp else "LOW"
+            if active_bl or risk_lvl in ("HIGH", "CRITICAL"):
+                flagged_students.append({
+                    "username": rec.student.username,
+                    "name": rec.student.get_full_name() or rec.student.username,
+                    "programme_code": rec.programme.code if rec.programme else "",
+                    "cgpa": float(rec.cached_cgpa),
+                    "backlogs_count": len(active_bl),
+                    "backlog_courses": [b["course_code"] for b in active_bl],
+                    "risk_level": risk_lvl,
+                })
+
+        pending_signups = list(
+            SignUpRequest.objects.filter(
+                institution=institution, status=SignUpRequestStatus.PENDING
+            ).select_related("user")
+        )
+        pending_rects = list(
+            CurriculumRectification.objects.filter(
+                institution=institution,
+                status__in=["PENDING", "ADDRESSED"],
+            ).select_related("student_record__student")
+        )
+        progs = list(Programme.objects.filter(institution=institution, is_active=True))
+        published_cv_count = CurriculumVersion.objects.filter(
+            institution=institution, status=CurriculumStatus.PUBLISHED
+        ).count()
+        pending_plans_count = Plan.objects.filter(
+            institution=institution,
+            status__in=[PlanStatus.SUBMITTED, PlanStatus.RESUBMITTED, PlanStatus.UNDER_REVIEW],
+        ).count()
+
+        context_data["role_overview"] = {
+            "directory_counts": role_counts,
+            "faculty_loads": faculty_loads,
+            "unassigned_students_count": max(0, role_counts["students"] - len(assigned_student_ids)),
+            "total_student_records": len(all_stu_recs),
+            "avg_cgpa": avg_cgpa,
+            "flagged_students": flagged_students,
+            "pending_signup_requests": [
+                {
+                    "username": r.user.username,
+                    "name": r.user.get_full_name() or r.user.username,
+                    "requested_role": r.requested_role,
+                }
+                for r in pending_signups
+            ],
+            "pending_rectifications": [
+                {
+                    "title": rt.title,
+                    "status": rt.status,
+                    "student_name": rt.student_record.student.get_full_name() or rt.student_record.student.username,
+                }
+                for rt in pending_rects[:10]
+            ],
+            "programmes": [{"code": p.code, "name": p.name} for p in progs],
+            "published_curricula_count": published_cv_count,
+            "pending_plan_reviews_count": pending_plans_count,
+        }
 
     pinned_version: Optional[CurriculumVersion] = None
 

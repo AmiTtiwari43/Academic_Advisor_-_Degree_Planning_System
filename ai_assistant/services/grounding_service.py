@@ -66,6 +66,264 @@ def find_matching_catalog_course(
     return None
 
 
+def _build_role_system_instruction(user_role: str) -> str:
+    """Returns an LLM system instruction tailored specifically to the active role."""
+    role = (user_role or "STUDENT").upper()
+    base_rules = (
+        "Answer strictly from the provided authorized context and RAG knowledge chunks. "
+        "The institution uses a standardized 1.00 - 10.00 GPA scale (5.000 minimum graduation CGPA). "
+        "Never invent records, courses, grades, or policies, and never approve plans or mutate state."
+    )
+    if role == "ADMIN":
+        return (
+            "You are the University Admin Operations AI. Assist the System Administrator with user directory counts, "
+            "pending non-student sign-up approvals, faculty/mentor capacity monitoring (max 10 students per mentor), "
+            "and student result/backlog monitoring across the institution. " + base_rules
+        )
+    if role in ("COORDINATOR", "MODERATOR"):
+        return (
+            "You are the University Coordinator AI Assistant. Focus on accredited programmes, published curriculum "
+            "versions, course catalog structure, faculty verification queues, and cohort backlog/risk trends. "
+            + base_rules
+        )
+    if role == "HOD":
+        return (
+            "You are the Head of Department (HOD) Oversight AI. Focus on mentor workload caps (maximum 10 assigned "
+            "students per mentor), unassigned student coverage, curriculum rectification tickets, plan review backlogs, "
+            "and departmental student academic risk. " + base_rules
+        )
+    if role in ("ADVISOR", "MENTOR"):
+        return (
+            "You are a Faculty Mentor Copilot. Answer strictly using the mentor's actively assigned advisees, "
+            "their results/backlogs/risks, pending degree plan reviews, and official prerequisite rules. "
+            "Never expose unassigned students. " + base_rules
+        )
+    return (
+        "You are the official University Academic Advisor AI for students. "
+        "Guide the student on prerequisites, degree progress, 10-point CGPA, career pathways, and advisor contact. "
+        + base_rules
+    )
+
+
+def _synthesize_role_overview_response(
+    user_role: str,
+    prompt_lower: str,
+    institution: Institution,
+    context: Dict[str, Any],
+) -> Tuple[str, List[Dict[str, str]]]:
+    """Synthesizes deterministic, role-tailored monitoring answers for staff/governance roles."""
+    role = (user_role or "STUDENT").upper()
+    overview = context.get("role_overview") or {}
+    catalog_courses = context.get("catalog_courses", [])
+    citations: List[Dict[str, str]] = []
+
+    if role in ("ADVISOR", "MENTOR"):
+        assigned = overview.get("assigned_students", [])
+        pending_plans = overview.get("pending_review_plans", [])
+        flagged = [s for s in assigned if s.get("backlogs_count", 0) > 0 or s.get("risk_level") in ("HIGH", "CRITICAL")]
+
+        if any(k in prompt_lower for k in ["backlog", "risk", "alert", "fail", "at-risk"]):
+            lines = [f"### Assigned Advisee Backlogs & Risk Alerts ({len(flagged)} flagged of {len(assigned)})"]
+            if flagged:
+                for s in flagged:
+                    bl_codes = ", ".join(s.get("backlog_courses", [])) or "Risk threshold"
+                    lines.append(
+                        f"- **{s['name']}** (`{s['registration_number'] or s['username']}`, {s['programme_code']}): "
+                        f"CGPA **{s['cgpa']:.2f}**, Backlogs: **{s['backlogs_count']}** ({bl_codes}), Risk: **{s['risk_level']}**"
+                    )
+            else:
+                lines.append("- None of your currently assigned students have active backlogs or critical risk alerts.")
+            citations.append({
+                "source_type": "MENTOR_ROSTER",
+                "reference": f"Assigned Advisees [{institution.code}]",
+                "details": f"{len(flagged)} flagged advisees across {len(assigned)} active assignments.",
+            })
+            return "\n".join(lines), citations
+
+        if any(k in prompt_lower for k in ["review", "queue", "pending", "plan"]):
+            lines = [f"### Advisee Plan Review Queue ({len(pending_plans)} pending)"]
+            if pending_plans:
+                for p in pending_plans:
+                    lines.append(f"- **{p['student_name']}** — {p['plan_name']} (`{p['status']}`)")
+            else:
+                lines.append("- No degree plans from your assigned students are currently pending review.")
+            citations.append({
+                "source_type": "PLAN_REVIEW_QUEUE",
+                "reference": f"Mentor Queue [{institution.code}]",
+                "details": f"{len(pending_plans)} plans awaiting decision.",
+            })
+            return "\n".join(lines), citations
+
+        lines = [
+            f"### Mentor Copilot Summary ({len(assigned)} / {overview.get('mentor_capacity_max', 10)} Advisees Assigned)",
+            f"- **Pending Plan Reviews:** {len(pending_plans)}",
+            f"- **Advisees With Backlogs / Risk:** {len(flagged)}",
+        ]
+        if assigned:
+            lines.append("\n**Assigned Students:**")
+            for s in assigned[:10]:
+                lines.append(
+                    f"- **{s['name']}** ({s['programme_code']}): CGPA **{s['cgpa']:.2f}**, "
+                    f"Credits: {s['earned_credits']:.1f}, Backlogs: **{s['backlogs_count']}** (`{s['risk_level']}`)"
+                )
+        else:
+            lines.append("- No students are currently assigned to you by the HOD.")
+        citations.append({
+            "source_type": "MENTOR_ROSTER",
+            "reference": f"Mentor Workload [{institution.code}]",
+            "details": f"{len(assigned)}/10 advisees assigned, {len(pending_plans)} pending reviews.",
+        })
+        return "\n".join(lines), citations
+
+    # HOD, COORDINATOR, ADMIN share institutional overview records scoped cleanly to their operational questions
+    counts = overview.get("directory_counts", {})
+    loads = overview.get("faculty_loads", [])
+    flagged = overview.get("flagged_students", [])
+    pending_reqs = overview.get("pending_signup_requests", [])
+    pending_rects = overview.get("pending_rectifications", [])
+    progs = overview.get("programmes", [])
+
+    if role == "HOD":
+        if any(k in prompt_lower for k in ["rectif", "suggest", "curriculum"]):
+            lines = [f"### HOD Curriculum Rectifications ({len(pending_rects)} active)"]
+            if pending_rects:
+                for rt in pending_rects:
+                    lines.append(f"- **{rt['title']}** — Student: {rt['student_name']} (`{rt['status']}`)")
+            else:
+                lines.append("- No pending or unresolved curriculum rectifications in the department.")
+            citations.append({
+                "source_type": "HOD_RECTIFICATIONS",
+                "reference": f"Rectification Registry [{institution.code}]",
+                "details": f"{len(pending_rects)} open rectification tickets.",
+            })
+            return "\n".join(lines), citations
+
+        if any(k in prompt_lower for k in ["mentor", "capacity", "10", "assign", "advisor", "load"]):
+            lines = [
+                "### Departmental Mentor Capacity (Max 10 Students/Mentor)",
+                f"- **Active Mentors / Advisors:** {len(loads)}",
+                f"- **Unassigned Students:** {overview.get('unassigned_students_count', 0)}",
+            ]
+            for f in loads:
+                lines.append(f"- **{f['name']}** ({f['role']}): **{f['assigned_students_count']} / {f['capacity_max']}** students")
+            citations.append({
+                "source_type": "HOD_WORKLOAD",
+                "reference": f"Mentor Capacity [{institution.code}]",
+                "details": f"{len(loads)} faculty mentors tracked with 10-student limit.",
+            })
+            return "\n".join(lines), citations
+
+        if any(k in prompt_lower for k in ["backlog", "risk", "student", "at-risk"]):
+            lines = [f"### Departmental Backlog & High-Risk Students ({len(flagged)} flagged)"]
+            for s in flagged[:10]:
+                bl_codes = ", ".join(s.get("backlog_courses", [])) or "Risk alert"
+                lines.append(
+                    f"- **{s['name']}** ({s['programme_code']}): CGPA **{s['cgpa']:.2f}**, "
+                    f"Backlogs: **{s['backlogs_count']}** ({bl_codes}), Risk: **{s['risk_level']}**"
+                )
+            if not flagged:
+                lines.append("- No students currently flagged with active backlogs or elevated risk.")
+            citations.append({
+                "source_type": "DEPARTMENT_RISK",
+                "reference": f"Risk Monitoring [{institution.code}]",
+                "details": f"{len(flagged)} students flagged.",
+            })
+            return "\n".join(lines), citations
+
+        lines = [
+            f"### HOD Departmental Oversight Summary — {institution.name}",
+            f"- **Mentors / Advisors:** {len(loads)} (Max 10 students/mentor) · **Unassigned Students:** {overview.get('unassigned_students_count', 0)}",
+            f"- **Open Curriculum Rectifications:** {len(pending_rects)}",
+            f"- **Plans Pending Review:** {overview.get('pending_plan_reviews_count', 0)}",
+            f"- **Students With Backlogs / Risk Alerts:** {len(flagged)}",
+        ]
+        citations.append({
+            "source_type": "HOD_OVERVIEW",
+            "reference": f"HOD Governance [{institution.code}]",
+            "details": f"{len(loads)} mentors, {len(pending_rects)} rectifications, {len(flagged)} flagged students.",
+        })
+        return "\n".join(lines), citations
+
+    # ADMIN or COORDINATOR
+    if any(k in prompt_lower for k in ["pending", "sign-up", "signup", "approval", "verify", "applicant"]):
+        lines = [f"### Pending Non-Student Sign-Up Approvals ({len(pending_reqs)})"]
+        if pending_reqs:
+            for r in pending_reqs:
+                lines.append(f"- **{r['name']}** (`@{r['username']}`) — Requested Role: **{r['requested_role']}**")
+        else:
+            lines.append("- There are currently 0 pending non-student sign-up requests.")
+        citations.append({
+            "source_type": "SIGNUP_QUEUE",
+            "reference": f"Verification Queue [{institution.code}]",
+            "details": f"{len(pending_reqs)} pending applicants.",
+        })
+        return "\n".join(lines), citations
+
+    if any(k in prompt_lower for k in ["program", "curriculum", "catalog", "version", "course"]) and role in ("COORDINATOR", "MODERATOR"):
+        prog_lines = [f"- **{p['code']}** — {p['name']}" for p in progs]
+        lines = [
+            f"### Programme & Curriculum Catalog Overview ({len(progs)} Programmes)",
+            f"- **Published Curriculum Versions:** {overview.get('published_curricula_count', 0)}",
+            f"- **Active Catalog Courses:** {len(catalog_courses)}",
+            *prog_lines,
+        ]
+        citations.append({
+            "source_type": "CURRICULUM_CATALOG",
+            "reference": f"Programmes [{institution.code}]",
+            "details": f"{len(progs)} programmes, {len(catalog_courses)} catalog courses.",
+        })
+        return "\n".join(lines), citations
+
+    if any(k in prompt_lower for k in ["backlog", "risk", "cgpa", "standing", "student", "result", "at-risk"]):
+        lines = [
+            f"### Student Monitoring Summary — {institution.name}",
+            f"- **Total Student Records:** {overview.get('total_student_records', 0)} · **Cohort Avg CGPA:** **{overview.get('avg_cgpa', 0):.2f} / 10.00**",
+            f"- **Students With Backlogs / Risk Flags:** {len(flagged)}",
+        ]
+        for s in flagged[:10]:
+            bl_codes = ", ".join(s.get("backlog_courses", [])) or "Risk threshold"
+            lines.append(
+                f"- **{s['name']}** (`{s['username']}`, {s['programme_code']}): CGPA **{s['cgpa']:.2f}**, "
+                f"Backlogs: **{s['backlogs_count']}** ({bl_codes}), Risk: **{s['risk_level']}**"
+            )
+        citations.append({
+            "source_type": "STUDENT_MONITORING",
+            "reference": f"Student Standing [{institution.code}]",
+            "details": f"Avg CGPA {overview.get('avg_cgpa', 0):.2f}, {len(flagged)} flagged students.",
+        })
+        return "\n".join(lines), citations
+
+    if any(k in prompt_lower for k in ["directory", "faculty", "mentor", "hod", "coordinator", "workload", "capacity", "user", "load"]):
+        lines = [
+            f"### Institutional Directory & Faculty Load — {institution.name}",
+            f"- **Coordinators:** {counts.get('coordinators', 0)} · **HODs:** {counts.get('hods', 0)} · **Mentors/Advisors:** {counts.get('mentors', 0)} · **Students:** {counts.get('students', 0)}",
+            f"- **Unassigned Students:** {overview.get('unassigned_students_count', 0)}",
+        ]
+        for f in loads:
+            lines.append(f"- **{f['name']}** ({f['role']}): **{f['assigned_students_count']} / {f['capacity_max']}** assigned students")
+        citations.append({
+            "source_type": "GOVERNANCE_DIRECTORY",
+            "reference": f"Directory [{institution.code}]",
+            "details": f"{counts.get('students', 0)} students, {len(loads)} mentors/advisors.",
+        })
+        return "\n".join(lines), citations
+
+    role_label = "System Administrator" if role == "ADMIN" else "Programme Coordinator"
+    lines = [
+        f"### {role_label} Overview — {institution.name} ({institution.code})",
+        f"- **Directory Counts:** {counts.get('coordinators', 0)} Coordinators · {counts.get('hods', 0)} HODs · {counts.get('mentors', 0)} Mentors/Advisors · {counts.get('students', 0)} Students",
+        f"- **Pending Sign-Up Approvals:** {len(pending_reqs)}",
+        f"- **Active Programmes / Published Curricula:** {len(progs)} programmes ({overview.get('published_curricula_count', 0)} published)",
+        f"- **Student Standing:** Avg CGPA **{overview.get('avg_cgpa', 0):.2f} / 10.00** · **{len(flagged)}** backlog/risk alerts",
+    ]
+    citations.append({
+        "source_type": "GOVERNANCE_DIRECTORY",
+        "reference": f"{role_label} Overview [{institution.code}]",
+        "details": f"{counts.get('students', 0)} students, {len(pending_reqs)} pending approvals.",
+    })
+    return "\n".join(lines), citations
+
+
 def answer_curriculum_query(
     user: Any,
     institution: Institution,
@@ -121,6 +379,7 @@ def answer_curriculum_query(
         rag_citations = format_rag_citations(rag_chunks)
 
         # 5. Extract context elements
+        user_role = context.get("user_role", "STUDENT")
         extracted_codes = extract_course_codes_from_prompt(sanitized_prompt)
         catalog_courses = context.get("catalog_courses", [])
         completed_courses = context.get("completed_courses", [])
@@ -137,9 +396,6 @@ def answer_curriculum_query(
         answer_parts: List[str] = []
         prompt_lower = sanitized_prompt.lower()
 
-        # -------------------------------------------------------------
-        # INTENT A: SPECIFIC COURSE ELIGIBILITY & PREREQUISITES
-        # -------------------------------------------------------------
         has_course_codes = len(extracted_codes) > 0
         is_course_intent = has_course_codes and any(
             kw in prompt_lower for kw in [
@@ -148,7 +404,21 @@ def answer_curriculum_query(
             ]
         )
 
-        if is_course_intent:
+        # Non-student role operational dispatch (when not querying a specific student record or course prerequisite)
+        if user_role != "STUDENT" and student_rec is None and not is_course_intent:
+            role_answer, role_citations = _synthesize_role_overview_response(
+                user_role=user_role,
+                prompt_lower=prompt_lower,
+                institution=institution,
+                context=context,
+            )
+            answer_parts.append(role_answer)
+            citations.extend(role_citations)
+
+        # -------------------------------------------------------------
+        # INTENT A: SPECIFIC COURSE ELIGIBILITY & PREREQUISITES
+        # -------------------------------------------------------------
+        elif is_course_intent:
             matched_courses: Dict[str, Dict[str, Any]] = {}
             missing_codes: List[str] = []
 
@@ -268,7 +538,7 @@ def answer_curriculum_query(
                     f"- **Minimum Graduation Requirement:** {float(min_cgpa_str):.2f} / 10.00 Scale\n"
                     f"- **Academic Standing:** **{status_text}** ({'Satisfied' if is_satisfied else 'Below Minimum Threshold'})\n"
                     f"- **Graduation Threshold Satisfied:** {'Yes' if is_satisfied else 'No'}\n\n"
-                    f"Metropolitan State University calculates all grade point averages on a standardized **1.00 – 10.00 scale**, "
+                    f"{institution.name} calculates all grade point averages on a standardized **1.00 – 10.00 scale**, "
                     f"where letter grades correspond to: A+ (10.0), A (9.0), A- (8.5), B+ (8.0), B (7.0), B- (6.5), "
                     f"C+ (6.0), C (5.0), C- (4.5), D+ (4.0), D (3.0), and F (0.0)."
                 )
@@ -319,8 +589,8 @@ def answer_curriculum_query(
                 })
             else:
                 answer_parts.append(
-                    "No student record is active in your current session. "
-                    "Metropolitan State University evaluates degree candidates on a standardized **1.00 – 10.00 GPA scale** "
+                    f"No student record is active in your current session. "
+                    f"{institution.name} evaluates degree candidates on a standardized **1.00 – 10.00 GPA scale** "
                     "with a minimum 5.000 CGPA required for graduation."
                 )
                 citations.append({
@@ -370,7 +640,7 @@ def answer_curriculum_query(
                 policy = student_rec.get("repeated_course_policy", "BEST_GRADE") if student_rec else "BEST_GRADE"
                 lines.append(
                     f"- **Unpassed / Failed Courses ({len(failed_courses)}):**\n  - " + "\n  - ".join(failed_list) +
-                    f"\n\n*Note on Repeated Courses:* Metropolitan State University applies the **{policy}** policy. "
+                    f"\n\n*Note on Repeated Courses:* {institution.name} applies the **{policy}** policy. "
                     f"Upon successfully retaking an unpassed course, the higher grade points replace the failing attempt in cumulative CGPA calculation."
                 )
                 citations.append({
@@ -554,18 +824,13 @@ def answer_curriculum_query(
         sec_key = os.environ.get("SECONDARY_AI_API_KEY") or getattr(settings, "SECONDARY_AI_API_KEY", "")
         sec_provider = os.environ.get("SECONDARY_AI_PROVIDER") or getattr(settings, "SECONDARY_AI_PROVIDER", "groq")
 
-        system_instruction = (
-            "You are the official University Academic Advisor AI. "
-            "You answer student questions strictly based on the provided authorized academic context and RAG knowledge chunks. "
-            "The university operates strictly on a 1.00 – 10.00 GPA scale (5.000 minimum for graduation). "
-            "Never invent or hallucinate courses, grades, prerequisites, or policies. "
-            "If information is missing, clearly state that it is unavailable. "
-            "Never approve degree plans or alter transcripts. Be concise, professional, and clear."
-        )
+        system_instruction = _build_role_system_instruction(user_role)
 
         rag_text = format_rag_context_for_prompt(rag_chunks)
         context_payload = wrap_untrusted_context(
             f"Institution: {institution.name} ({institution.code})\n"
+            f"Active Role: {user_role}\n"
+            f"Role Monitoring Overview: {json.dumps(context.get('role_overview') or {}, default=str)}\n"
             f"Student Info: {json.dumps(student_rec or {}, default=str)}\n"
             f"Degree Audit: {json.dumps(degree_audit or {}, default=str)}\n"
             f"Assigned Advisor: {json.dumps(advisor_info or {}, default=str)}\n"

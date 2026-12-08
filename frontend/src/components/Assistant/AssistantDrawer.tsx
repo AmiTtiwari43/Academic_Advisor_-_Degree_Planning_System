@@ -9,6 +9,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { assistantApi, AssistantCitation, AssistantResponse } from '../../api/assistant';
+import { useAuth } from '../../context/AuthContext';
 import { Badge } from '../Badge/Badge';
 import styles from './AssistantDrawer.module.css';
 
@@ -101,30 +102,150 @@ interface AssistantDrawerProps {
   studentRecordId?: string;
 }
 
-const DEFAULT_SUGGESTIONS = [
-  'Can I take CS201 next semester?',
-  'How many remaining credits do I need to graduate?',
-  'Am I eligible for CS301?',
-  'What courses are available in my degree curriculum?',
-];
+interface RoleUiConfig {
+  title: string;
+  subtitle: string;
+  welcomeTitle: string;
+  welcomeDesc: string;
+  placeholder: string;
+  footerLabel: string;
+  loadingText: string;
+  suggestions: string[];
+}
+
+const ROLE_UI_DEFAULTS: Record<string, RoleUiConfig> = {
+  STUDENT: {
+    title: 'Academic AI Advisor',
+    subtitle: 'Student Degree Planning & Progress Advisor',
+    welcomeTitle: 'Degree Planning & Curriculum Assistant',
+    welcomeDesc:
+      'Ask questions about course prerequisite chains, graduation progress, or remaining degree requirements.',
+    placeholder: 'Ask about prerequisites, degree progress, courses...',
+    footerLabel: 'Institutional Degree Planning',
+    loadingText: 'Reviewing degree requirements...',
+    suggestions: [
+      'Can I take CS201 next semester?',
+      'How many remaining credits do I need to graduate?',
+      'Am I eligible for CS301?',
+      'What courses are available in my degree curriculum?',
+    ],
+  },
+  MENTOR: {
+    title: 'Mentor AI Copilot',
+    subtitle: 'Advisee Progress, Backlogs & Plan Review Assistant',
+    welcomeTitle: 'Faculty Mentor & Advisee Assistant',
+    welcomeDesc:
+      'Inspect summaries of your assigned students, pending plan reviews, backlog risks, and curriculum prerequisites.',
+    placeholder: 'Ask about your assigned students, backlogs, risk alerts, or plan reviews...',
+    footerLabel: 'Mentor Advisee Oversight',
+    loadingText: 'Inspecting assigned advisee records...',
+    suggestions: [
+      'Summarize my assigned students and their CGPA',
+      'Which of my advisees have backlogs or risk alerts?',
+      'How many degree plans are awaiting my review?',
+      'Check prerequisite rules for CS301',
+    ],
+  },
+  HOD: {
+    title: 'HOD Departmental AI',
+    subtitle: 'Mentor Capacity (Max 10), Rectifications & Risk Oversight',
+    welcomeTitle: 'Department Head Governance & Oversight Assistant',
+    welcomeDesc:
+      'Monitor mentor workload limits (10 students/mentor), unassigned students, curriculum rectifications, and departmental academic risks.',
+    placeholder: 'Ask about mentor capacity, rectifications, at-risk students, or backlog stats...',
+    footerLabel: 'HOD Department Governance',
+    loadingText: 'Reviewing departmental records...',
+    suggestions: [
+      'Show mentor capacity utilization (max 10 students)',
+      'Summarize pending curriculum rectifications',
+      'Which students have backlogs or critical academic risk?',
+      'Show department unassigned students and review queue',
+    ],
+  },
+  COORDINATOR: {
+    title: 'Coordinator AI Assistant',
+    subtitle: 'Curriculum Catalog, Approvals & Cohort Operations',
+    welcomeTitle: 'Programme Coordinator & Catalog Assistant',
+    welcomeDesc:
+      'Track accredited programmes, published curriculum versions, pending faculty verifications, and student/faculty monitoring metrics.',
+    placeholder: 'Ask about programmes, curriculum versions, pending faculty sign-ups, or student metrics...',
+    footerLabel: 'Coordinator Operations',
+    loadingText: 'Querying curriculum & directory data...',
+    suggestions: [
+      'Summarize active programmes and curriculum versions',
+      'How many pending sign-up requests need verification?',
+      'Show faculty workload and student backlog summary',
+      'Check prerequisite structure for CS301',
+    ],
+  },
+  ADMIN: {
+    title: 'Admin Operations AI',
+    subtitle: 'Directory Governance, Sign-Up Approvals & Monitoring',
+    welcomeTitle: 'Institutional Administration & Monitoring Assistant',
+    welcomeDesc:
+      'Query live institutional directory counts, pending faculty/HOD approvals, faculty capacity loads, and student result/backlog monitoring summaries.',
+    placeholder: 'Ask about directory counts, pending approvals, faculty loads, or student backlogs...',
+    footerLabel: 'Admin Directory & Monitoring',
+    loadingText: 'Querying institutional monitoring data...',
+    suggestions: [
+      'Show university directory counts across roles',
+      'List pending faculty sign-up requests awaiting approval',
+      'Which students have active backlogs or critical risk?',
+      'Summarize faculty mentor assignments and workload',
+    ],
+  },
+};
+
+const normalizeUiRole = (rawRole?: string | null, isSuperuser?: boolean): string => {
+  if (!rawRole) {
+    return isSuperuser ? 'ADMIN' : 'STUDENT';
+  }
+  const upper = rawRole.toUpperCase();
+  if (upper === 'ADVISOR' || upper === 'FACULTY') return 'MENTOR';
+  if (upper === 'MODERATOR') return 'COORDINATOR';
+  return ROLE_UI_DEFAULTS[upper] ? upper : 'STUDENT';
+};
 
 export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
   isOpen,
   onClose,
   studentRecordId,
 }) => {
+  const { activeRole, user } = useAuth();
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputValue, setInputValue] = useState('');
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  // Fetch capabilities
+  const clientRoleKey = normalizeUiRole(activeRole, Boolean(user?.is_superuser));
+
+  // Fetch role-tailored capabilities
   const { data: capabilities } = useQuery({
-    queryKey: ['assistant-capabilities'],
+    queryKey: ['assistant-capabilities', user?.id || 'anon', clientRoleKey],
     queryFn: () => assistantApi.getCapabilities(),
-    staleTime: 1000 * 60 * 30, // 30 minutes
+    staleTime: 1000 * 60 * 5,
     enabled: isOpen,
   });
+
+  const effectiveRoleKey = normalizeUiRole(
+    capabilities?.role || activeRole,
+    Boolean(user?.is_superuser)
+  );
+  const roleUi = ROLE_UI_DEFAULTS[effectiveRoleKey] || ROLE_UI_DEFAULTS.STUDENT;
+  const assistantTitle = capabilities?.assistant_title || roleUi.title;
+  const assistantSubtitle = capabilities?.assistant_subtitle || roleUi.subtitle;
+  const welcomeTitle = capabilities?.welcome_title || roleUi.welcomeTitle;
+  const welcomeDesc = capabilities?.welcome_description || roleUi.welcomeDesc;
+  const inputPlaceholder = capabilities?.input_placeholder || roleUi.placeholder;
+  const suggestionChips =
+    capabilities?.suggested_prompts && capabilities.suggested_prompts.length > 0
+      ? capabilities.suggested_prompts
+      : roleUi.suggestions;
+
+  // Clear stale thread when switching active persona/user
+  useEffect(() => {
+    setMessages([]);
+  }, [user?.id, clientRoleKey]);
 
   // Query mutation
   const queryMutation = useMutation({
@@ -225,12 +346,15 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
             </div>
             <div className={styles.headerText}>
               <h2 id="assistant-drawer-title" className={styles.drawerTitle}>
-                Academic AI Advisor
+                {assistantTitle}
               </h2>
-              <span className={styles.headerSubtext}>Academic Degree Planning Advisor</span>
+              <span className={styles.headerSubtext}>{assistantSubtitle}</span>
             </div>
           </div>
           <div className={styles.headerActions}>
+            <Badge variant="info" size="sm">
+              {effectiveRoleKey}
+            </Badge>
             <Badge variant="teal" size="sm">
               Online
             </Badge>
@@ -261,14 +385,11 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
               <div className={styles.welcomeIcon}>
                 <BookOpen size={24} />
               </div>
-              <h3 className={styles.welcomeTitle}>Degree Planning & Curriculum Assistant</h3>
-              <p className={styles.welcomeDesc}>
-                Ask questions about course prerequisite chains, graduation progress, or remaining
-                degree requirements.
-              </p>
+              <h3 className={styles.welcomeTitle}>{welcomeTitle}</h3>
+              <p className={styles.welcomeDesc}>{welcomeDesc}</p>
               <div className={styles.suggestionsTitle}>Suggested Inquiries</div>
               <div className={styles.suggestionChips}>
-                {DEFAULT_SUGGESTIONS.map((suggestion, idx) => (
+                {suggestionChips.map((suggestion, idx) => (
                   <button
                     key={idx}
                     type="button"
@@ -304,7 +425,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
             <div className={`${styles.messageRow} ${styles.assistantMessageRow}`}>
               <div className={styles.loadingBubble}>
                 <div className={styles.spinner} />
-                <span>Reviewing degree requirements...</span>
+                <span>{roleUi.loadingText}</span>
               </div>
             </div>
           )}
@@ -326,7 +447,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
                 ref={inputRef}
                 rows={2}
                 className={styles.queryInput}
-                placeholder="Ask about prerequisites, degree progress, courses..."
+                placeholder={inputPlaceholder}
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 onKeyDown={handleKeyDown}
@@ -344,7 +465,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
             </div>
             <div className={styles.inputFooterText}>
               <span>Enter to send · Shift+Enter for newline</span>
-              <span>Institutional Degree Planning</span>
+              <span>{roleUi.footerLabel}</span>
             </div>
           </form>
         </div>
