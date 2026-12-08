@@ -68,6 +68,14 @@ from accounts.models import (
     SignUpRequest,
     SignUpRequestStatus,
 )
+from accounts.validators import (
+    validate_email_address,
+    validate_person_name,
+    validate_phone_number,
+    validate_preferred_name,
+    validate_registration_number,
+    validate_username_identifier,
+)
 from curriculum.models import (
     Programme, DegreeType, CurriculumVersion, CurriculumStatus, CreditCategory,
     Course, RequirementGroup, RequirementGroupType, RequirementGroupCourse,
@@ -140,6 +148,11 @@ def seed_database():
                 m.save(update_fields=["is_active"])
         extra_inst.is_active = False
         extra_inst.save(update_fields=["is_active"])
+
+    # Remove obsolete legacy demo seed usernames superseded by mentor/faculty approval accounts
+    User.objects.filter(
+        username__in=["moderator_maya", "pending_mod_sam", "pending_hod_nina"]
+    ).delete()
 
     print(f"✓ Single University Established: {inst.name} ({inst.code})", flush=True)
 
@@ -819,13 +832,21 @@ def seed_database():
         reg_no="",
         is_active=True,
     ):
+        clean_username = validate_username_identifier(username)
+        clean_email = validate_email_address(email)
+        clean_first = validate_person_name(first, "First name")
+        clean_last = validate_person_name(last, "Last name")
+        clean_pref = validate_preferred_name(pref or first)
+        clean_phone = validate_phone_number(phone)
+        clean_reg = validate_registration_number(reg_no).upper() if reg_no else ""
+
         user, _ = User.objects.get_or_create(
-            username=username,
-            defaults={"email": email, "first_name": first, "last_name": last}
+            username=clean_username,
+            defaults={"email": clean_email, "first_name": clean_first, "last_name": clean_last}
         )
-        user.email = email
-        user.first_name = first
-        user.last_name = last
+        user.email = clean_email
+        user.first_name = clean_first
+        user.last_name = clean_last
         user.is_staff = is_staff
         user.is_superuser = is_super
         user.is_active = is_active
@@ -846,16 +867,16 @@ def seed_database():
         profile, _ = UserProfile.objects.get_or_create(
             user=user,
             defaults={
-                "phone_number": phone,
-                "preferred_name": pref or first,
-                "registration_number": reg_no,
+                "phone_number": clean_phone,
+                "preferred_name": clean_pref,
+                "registration_number": clean_reg,
                 "token_version": 1,
             }
         )
-        profile.phone_number = phone
-        profile.preferred_name = pref or first
-        if reg_no:
-            profile.registration_number = reg_no
+        profile.phone_number = clean_phone
+        profile.preferred_name = clean_pref
+        if clean_reg:
+            profile.registration_number = clean_reg
         if not profile.token_version:
             profile.token_version = 1
         profile.save()
@@ -888,7 +909,7 @@ def seed_database():
         is_staff=True, phone="+1 (555) 019-7712", pref="Prof. Sterling",
         reg_no="FAC-2026-0004",
     )
-    mentor_rachel, _ = get_or_create_user(
+    mentor_rachel, mentor_rachel_mem = get_or_create_user(
         "mentor_rachel", "rachel.kim@aust.edu", "Dr. Rachel", "Kim", Role.MENTOR,
         is_staff=True, phone="+1 (555) 019-5501", pref="Dr. Kim",
         reg_no="MNT-2026-0006",
@@ -940,26 +961,38 @@ def seed_database():
         notes="Senior faculty candidate for Data Science & AI advising / HOD.",
     )
 
+    # Migrate any real student records still attached to deactivated legacy institutions into AUST
+    for legacy_rec in StudentRecord.objects.exclude(institution=inst):
+        if not StudentRecord.objects.filter(institution=inst, student=legacy_rec.student).exists():
+            legacy_rec.institution = inst
+            legacy_rec.programme = programmes["CS-BS"]
+            legacy_rec.pinned_curriculum = curriculums["CS-BS"]
+            legacy_rec.enrollment_term = terms["FA2026"]
+            legacy_rec.save(update_fields=["institution", "programme", "pinned_curriculum", "enrollment_term"])
+
     # 7 Diverse Student Personas (Complete Degree Pathways of 30-40 Subjects!)
     students = {}
     students_meta = [
-        ("student_elena", "elena.rostova@agu.edu", "Elena", "Rostova", "CS-BS", "FA2024", "SP2028", "9.85", "106.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0001"),
-        ("student_alex", "alex.rivera@agu.edu", "Alex", "Rivera", "CS-BS", "FA2024", "SP2028", "9.20", "62.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0002"),
-        ("student_marcus", "marcus.vance@agu.edu", "Marcus", "Vance", "SE-BS", "FA2025", "SP2028", "5.75", "29.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0003"),
-        ("student_priya", "priya.sharma@agu.edu", "Priya", "Sharma", "DS-BS", "FA2025", "SP2028", "9.80", "56.00", StudentRecordStatus.ACTIVE, advisor_robert, adv_robert_mem, "STU-2026-0004"),
-        ("student_jordan", "jordan.taylor@agu.edu", "Jordan", "Taylor", "CS-BS", "FA2024", "SP2028", "9.15", "88.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0005"),
-        ("student_david", "david.kim@agu.edu", "David", "Kim", "SE-BS", "FA2024", "SP2028", "8.90", "94.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0006"),
-        ("student_chloe", "chloe.bennett@agu.edu", "Chloe", "Bennett", "CS-BS", "FA2026", "SP2028", "9.50", "15.00", StudentRecordStatus.ACTIVE, advisor_robert, adv_robert_mem, "STU-2026-0007"),
+        ("student_elena", "elena.rostova@aust.edu", "Elena", "Rostova", "CS-BS", "FA2024", "SP2028", "9.85", "106.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0001", "+1 (555) 310-0001"),
+        ("student_alex", "alex.rivera@aust.edu", "Alex", "Rivera", "CS-BS", "FA2024", "SP2028", "9.20", "62.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0002", "+1 (555) 310-0002"),
+        ("student_marcus", "marcus.vance@aust.edu", "Marcus", "Vance", "SE-BS", "FA2025", "SP2028", "5.75", "29.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0003", "+1 (555) 310-0003"),
+        ("student_priya", "priya.sharma@aust.edu", "Priya", "Sharma", "DS-BS", "FA2025", "SP2028", "9.80", "56.00", StudentRecordStatus.ACTIVE, advisor_robert, adv_robert_mem, "STU-2026-0004", "+1 (555) 310-0004"),
+        ("student_jordan", "jordan.taylor@aust.edu", "Jordan", "Taylor", "CS-BS", "FA2024", "SP2028", "9.15", "88.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0005", "+1 (555) 310-0005"),
+        ("student_david", "david.kim@aust.edu", "David", "Kim", "SE-BS", "FA2024", "SP2028", "8.90", "94.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0006", "+1 (555) 310-0006"),
+        ("student_chloe", "chloe.bennett@aust.edu", "Chloe", "Bennett", "CS-BS", "FA2026", "SP2028", "9.50", "15.00", StudentRecordStatus.ACTIVE, mentor_rachel, mentor_rachel_mem, "STU-2026-0007", "+1 (555) 310-0007"),
     ]
 
-    for u_name, email, first, last, p_code, enrol_term, grad_term, gpa, credits_earned, rec_status, adv_user, adv_mem, stu_reg_no in students_meta:
-        stu_u, stu_mem = get_or_create_user(u_name, email, first, last, Role.STUDENT, reg_no=stu_reg_no)
-        # Advisor Assignment
-        AdvisorAssignment.objects.get_or_create(
+    for u_name, email, first, last, p_code, enrol_term, grad_term, gpa, credits_earned, rec_status, adv_user, adv_mem, stu_reg_no, stu_phone in students_meta:
+        stu_u, stu_mem = get_or_create_user(
+            u_name, email, first, last, Role.STUDENT, phone=stu_phone, reg_no=stu_reg_no
+        )
+        # Ensure clean single active mentor assignment respecting max 10 advisees limit
+        AdvisorAssignment.objects.filter(institution=inst, student=stu_mem).exclude(advisor=adv_mem).update(is_active=False)
+        AdvisorAssignment.objects.update_or_create(
             institution=inst,
             advisor=adv_mem,
             student=stu_mem,
-            defaults={"is_active": True}
+            defaults={"is_active": True},
         )
 
         stu_rec, _ = StudentRecord.objects.get_or_create(
@@ -1871,6 +1904,42 @@ def seed_database():
         if count < 2:
             all_passed = False
         print(f"  {status_flag:<8} {label:<35}: {count} records", flush=True)
+
+    # Validation compliance audit across every account and mentor capacity limit (<= 10)
+    validation_failures = []
+    for prof in UserProfile.objects.select_related("user").all():
+        u = prof.user
+        try:
+            validate_username_identifier(u.username)
+            if u.email:
+                validate_email_address(u.email)
+            if u.first_name:
+                validate_person_name(u.first_name, "First name")
+            if u.last_name:
+                validate_person_name(u.last_name, "Last name")
+            if prof.preferred_name:
+                validate_preferred_name(prof.preferred_name)
+            if prof.phone_number:
+                validate_phone_number(prof.phone_number)
+            if prof.registration_number:
+                validate_registration_number(prof.registration_number)
+        except Exception as exc:
+            validation_failures.append(f"{u.username}: {exc}")
+
+    for mentor_m in InstitutionMembership.objects.filter(
+        institution=inst, role__in=[Role.ADVISOR, Role.MENTOR], is_active=True
+    ):
+        c_assigned = AdvisorAssignment.objects.filter(
+            institution=inst, advisor=mentor_m, is_active=True
+        ).count()
+        if c_assigned > 10:
+            validation_failures.append(f"Mentor {mentor_m.user.username} exceeds 10 advisees ({c_assigned})")
+
+    if validation_failures:
+        all_passed = False
+        print(f"  ✗ VALIDATION AUDIT FAILED: {validation_failures}", flush=True)
+    else:
+        print("  ✓ PASS   Field Validators & <=10 Mentor Cap: 100% compliant across Neon DB", flush=True)
 
     print("=" * 80, flush=True)
     if all_passed:
