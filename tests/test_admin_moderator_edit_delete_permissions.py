@@ -33,6 +33,7 @@ from curriculum.models import (
     CurriculumVersion,
     Programme,
     RequirementGroup,
+    RequirementGroupCourse,
     RequirementGroupType,
 )
 from institutions.models import Institution
@@ -69,7 +70,7 @@ def edit_delete_setup(db):
         programme=prog_a,
         version_number=2,
         academic_year="2025-2026",
-        status=CurriculumStatus.PUBLISHED,
+        status=CurriculumStatus.DRAFT,
     )
     course_a = Course.objects.create(
         institution=inst_a, code="CS101", title="Intro CS", credits=Decimal("4.00")
@@ -77,6 +78,18 @@ def edit_delete_setup(db):
     course_b = Course.objects.create(
         institution=inst_a, code="CS102", title="Data Structures", credits=Decimal("4.00")
     )
+    pub_group = RequirementGroup.objects.create(
+        institution=inst_a,
+        curriculum_version=curr_pub,
+        name="Core",
+        group_type=RequirementGroupType.MANDATORY,
+        min_credits=Decimal("4.00"),
+    )
+    RequirementGroupCourse.objects.create(
+        requirement_group=pub_group, course=course_a, is_mandatory=True
+    )
+    curr_pub.status = CurriculumStatus.PUBLISHED
+    curr_pub.save()
 
     admin_user = User.objects.create_user(username="ed_admin", password="Password123!")
     moderator_user = User.objects.create_user(username="ed_moderator", password="Password123!")
@@ -567,19 +580,6 @@ def test_all_profiles_can_add_move_and_remove_plan_courses_via_both_url_styles(
         year=2027,
         start_date=datetime.date(2027, 1, 15),
         end_date=datetime.date(2027, 5, 15),
-    )
-
-    rg = RequirementGroup.objects.create(
-        institution=inst_a,
-        curriculum_version=edit_delete_setup["curr_pub"],
-        name="Core",
-        group_type=RequirementGroupType.MANDATORY,
-        min_credits=Decimal("4.00"),
-    )
-    from curriculum.models import RequirementGroupCourse
-
-    RequirementGroupCourse.objects.get_or_create(
-        requirement_group=rg, course=course_a, defaults={"is_mandatory": True}
     )
 
     plan = Plan.objects.create(
