@@ -21,6 +21,8 @@ export interface TableProps<T> {
   emptyState?: React.ReactNode;
   caption?: string;
   className?: string;
+  onRowClick?: (item: T) => void;
+  selectedRowKey?: string | number | null;
 }
 
 export function Table<T>({
@@ -34,6 +36,8 @@ export function Table<T>({
   emptyState,
   caption,
   className = '',
+  onRowClick,
+  selectedRowKey,
 }: TableProps<T>) {
   return (
     <div className={`${styles.tableWrapper} ${stickyHeader ? styles.stickyWrapper : ''} ${className}`}>
@@ -80,23 +84,38 @@ export function Table<T>({
               </td>
             </tr>
           ) : (
-            data.map((item, rowIndex) => (
-              <tr
-                key={keyExtractor(item)}
-                className={`${styles.tr} ${rowIndex % 2 === 1 ? styles.altRow : ''}`}
-              >
-                {columns.map((col) => {
-                  const alignClass = styles[col.align || 'left'];
-                  return (
-                    <td key={col.key} className={`${styles.td} ${alignClass}`}>
-                      {col.render
-                        ? col.render(item)
-                        : (item as Record<string, unknown>)[col.key] as React.ReactNode}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))
+            data.map((item, rowIndex) => {
+              const rowKey = keyExtractor(item);
+              const isSelected = selectedRowKey !== undefined && selectedRowKey !== null && rowKey === selectedRowKey;
+              return (
+                <tr
+                  key={rowKey}
+                  className={`${styles.tr} ${rowIndex % 2 === 1 ? styles.altRow : ''} ${onRowClick ? styles.interactive : ''} ${isSelected ? styles.selectedRow : ''}`}
+                  onClick={
+                    onRowClick
+                      ? (e) => {
+                          const target = e.target as HTMLElement | null;
+                          if (target?.closest('button, a, input, select')) {
+                            return;
+                          }
+                          onRowClick(item);
+                        }
+                      : undefined
+                  }
+                >
+                  {columns.map((col) => {
+                    const alignClass = styles[col.align || 'left'];
+                    return (
+                      <td key={col.key} className={`${styles.td} ${alignClass}`}>
+                        {col.render
+                          ? col.render(item)
+                          : (item as Record<string, unknown>)[col.key] as React.ReactNode}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })
           )}
         </tbody>
       </table>

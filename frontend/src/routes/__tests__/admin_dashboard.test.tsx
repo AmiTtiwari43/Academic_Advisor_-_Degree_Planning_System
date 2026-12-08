@@ -8,6 +8,7 @@ import * as authContext from '../../context/AuthContext';
 
 describe('AdminDashboardPage Component', () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
@@ -342,6 +343,27 @@ describe('AdminDashboardPage Component', () => {
 
     vi.spyOn(authApi, 'getGovernanceUsers').mockResolvedValue(mockGovernanceResponse);
     vi.spyOn(authApi, 'getSignUpRequests').mockResolvedValue([]);
+    vi.spyOn(authApi, 'getGovernanceUserDetail').mockImplementation(async (id) => {
+      if (id === 'mem-coord-1') {
+        return {
+          ...mockGovernanceResponse.coordinators[0],
+          student_detail: null,
+          faculty_detail: null,
+        };
+      }
+      return {
+        ...mockGovernanceResponse.faculty[0],
+        student_detail: null,
+        faculty_detail: {
+          assigned_students_count: 1,
+          mentor_capacity_max: 10,
+          assigned_students: mockGovernanceResponse.faculty[0].assigned_students,
+          reviewed_plans_count: 3,
+          recent_reviews: [],
+          rectifications: [],
+        },
+      };
+    });
     const detailSpy = vi.spyOn(authApi, 'getGovernanceUserDetail').mockImplementation(async (id) => {
       if (id === 'mem-stu-2') {
         return {
@@ -548,6 +570,10 @@ describe('AdminDashboardPage Component', () => {
     expect(screen.getByTestId('student-courses-section')).toHaveTextContent('MATH101');
     expect(screen.getByTestId('student-courses-section')).toHaveTextContent('SE301');
 
+    // Clicking a course row inside Student Courses expands attempt/verification details
+    fireEvent.click(screen.getByText(/Calculus I/i));
+    expect(await screen.findByText(/Fall 2025 · Attempt #1 · Verification: VERIFIED/i)).toBeInTheDocument();
+
     // Clear search and click Faculty tab -> inspect faculty member & supervisee list
     fireEvent.change(searchInput, { target: { value: '' } });
     fireEvent.click(screen.getByRole('tab', { name: /Faculty & HODs \(2\)/i }));
@@ -562,6 +588,11 @@ describe('AdminDashboardPage Component', () => {
     });
     expect(screen.getByTestId('faculty-students-section')).toHaveTextContent('Marcus Vance');
     expect(screen.getByTestId('faculty-students-section')).toHaveTextContent('STU-2026-0003');
+
+    // Clicking the Backlogs: 1 monitoring chart filter jumps straight to flagged student(s)
+    fireEvent.click(screen.getByRole('button', { name: /Backlogs: 1/i }));
+    expect(await screen.findByText(/Chart Filter: Has Active Backlogs/i)).toBeInTheDocument();
+    expect(screen.getByTestId('admin-student-detail-panel')).toHaveTextContent('Marcus Vance');
   });
 
   it('hides Faculty and Student dashboard links from Admin Sidebar', () => {
@@ -653,6 +684,27 @@ describe('AdminDashboardPage Component', () => {
 
     vi.spyOn(authApi, 'getGovernanceUsers').mockResolvedValue(mockGovernanceResponse);
     vi.spyOn(authApi, 'getSignUpRequests').mockResolvedValue([]);
+    vi.spyOn(authApi, 'getGovernanceUserDetail').mockImplementation(async (id) => {
+      if (id === 'mem-coord-1') {
+        return {
+          ...mockGovernanceResponse.coordinators[0],
+          student_detail: null,
+          faculty_detail: null,
+        };
+      }
+      return {
+        ...mockGovernanceResponse.faculty[0],
+        student_detail: null,
+        faculty_detail: {
+          assigned_students_count: 1,
+          mentor_capacity_max: 10,
+          assigned_students: mockGovernanceResponse.faculty[0].assigned_students,
+          reviewed_plans_count: 3,
+          recent_reviews: [],
+          rectifications: [],
+        },
+      };
+    });
 
     render(
       <BrowserRouter>
@@ -665,5 +717,10 @@ describe('AdminDashboardPage Component', () => {
     expect(await screen.findByText('coordinator_cora')).toBeInTheDocument();
     expect(screen.getByText('Admin Only')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Remove/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId('admin-coordinator-detail-panel')).toHaveTextContent('Cora Vance');
+
+    // Coordinator can also click monitoring chart Faculty bar to view Faculty & assigned students details
+    fireEvent.click(screen.getByRole('button', { name: /Rachel Kim/i }));
+    expect(await screen.findByTestId('admin-faculty-detail-panel')).toHaveTextContent('Students Under Rachel Kim');
   });
 });

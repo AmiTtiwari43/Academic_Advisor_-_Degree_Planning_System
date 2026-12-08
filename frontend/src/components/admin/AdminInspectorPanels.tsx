@@ -1,19 +1,28 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
   BookOpen,
   CheckCircle2,
+  ClipboardList,
   GraduationCap,
   Mail,
   Phone,
+  ShieldCheck,
+  UserCheck,
   Users,
 } from 'lucide-react';
 import { Badge, Skeleton } from '../index';
 import {
   GovernanceUserDetailResponse,
   GovernanceUserItem,
+  SignUpRequestItem,
 } from '../../types';
+
+export type StudentChartFilter =
+  | { kind: 'cgpa'; value: 'honors' | 'good' | 'watch'; label: string }
+  | { kind: 'backlogs'; value: 'flagged' | 'clear'; label: string }
+  | { kind: 'risk'; value: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'; label: string };
 
 const getGradeBadgeVariant = (
   status: string,
@@ -54,11 +63,19 @@ const getRiskBadgeVariant = (
 interface AdminMonitoringChartsProps {
   students: GovernanceUserItem[];
   faculty: GovernanceUserItem[];
+  activeStudentFilter: StudentChartFilter | null;
+  selectedFacultyId: string | null;
+  onSelectStudentFilter: (filter: StudentChartFilter | null) => void;
+  onSelectFacultyMember: (membershipId: string) => void;
 }
 
 export const AdminMonitoringCharts: React.FC<AdminMonitoringChartsProps> = ({
   students,
   faculty,
+  activeStudentFilter,
+  selectedFacultyId,
+  onSelectStudentFilter,
+  onSelectFacultyMember,
 }) => {
   const totalStudents = students.length;
   const honorsCount = students.filter((s) => (s.cgpa ?? 0) >= 8.5).length;
@@ -92,6 +109,18 @@ export const AdminMonitoringCharts: React.FC<AdminMonitoringChartsProps> = ({
   const pct = (count: number, denom: number) =>
     denom > 0 ? Math.round((count / denom) * 100) : 0;
 
+  const toggleFilter = (next: StudentChartFilter) => {
+    if (
+      activeStudentFilter &&
+      activeStudentFilter.kind === next.kind &&
+      activeStudentFilter.value === next.value
+    ) {
+      onSelectStudentFilter(null);
+    } else {
+      onSelectStudentFilter(next);
+    }
+  };
+
   return (
     <section
       aria-label="Institutional monitoring charts"
@@ -103,7 +132,7 @@ export const AdminMonitoringCharts: React.FC<AdminMonitoringChartsProps> = ({
         marginBottom: '20px',
       }}
     >
-      {/* Chart 1: Student CGPA & Standing Distribution */}
+      {/* Chart 1: Clickable Student CGPA & Standing Distribution */}
       <div
         style={{
           backgroundColor: '#FFFFFF',
@@ -112,7 +141,7 @@ export const AdminMonitoringCharts: React.FC<AdminMonitoringChartsProps> = ({
           padding: '16px',
           display: 'flex',
           flexDirection: 'column',
-          gap: '12px',
+          gap: '10px',
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -123,33 +152,53 @@ export const AdminMonitoringCharts: React.FC<AdminMonitoringChartsProps> = ({
           <Badge variant="info" size="sm">Avg {avgCgpa.toFixed(2)} / 10</Badge>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.8rem' }}>
-          {[
-            { label: 'Honors (>= 8.50)', count: honorsCount, color: '#059669' },
-            { label: 'Good Standing (6.50 - 8.49)', count: goodCount, color: '#0284C7' },
-            { label: 'At-Risk (< 6.50)', count: watchCount, color: '#DC2626' },
-          ].map((band) => (
-            <div key={band.label}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px', color: '#334155' }}>
-                <span>{band.label}</span>
-                <strong>{band.count} ({pct(band.count, totalStudents)}%)</strong>
-              </div>
-              <div style={{ height: '8px', borderRadius: '999px', backgroundColor: '#F1F5F9', overflow: 'hidden' }}>
-                <div
-                  style={{
-                    width: `${pct(band.count, totalStudents)}%`,
-                    height: '100%',
-                    backgroundColor: band.color,
-                    borderRadius: '999px',
-                  }}
-                />
-              </div>
-            </div>
-          ))}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
+          {(
+            [
+              { value: 'honors', label: 'Honors (>= 8.50)', count: honorsCount, color: '#059669' },
+              { value: 'good', label: 'Good Standing (6.50 - 8.49)', count: goodCount, color: '#0284C7' },
+              { value: 'watch', label: 'At-Risk (< 6.50)', count: watchCount, color: '#DC2626' },
+            ] as const
+          ).map((band) => {
+            const isSelected =
+              activeStudentFilter?.kind === 'cgpa' && activeStudentFilter.value === band.value;
+            return (
+              <button
+                key={band.value}
+                type="button"
+                onClick={() =>
+                  toggleFilter({ kind: 'cgpa', value: band.value, label: band.label })
+                }
+                style={{
+                  background: isSelected ? '#F0FDFA' : 'transparent',
+                  border: isSelected ? '1px solid #0E7490' : '1px solid transparent',
+                  borderRadius: '6px',
+                  padding: '4px 6px',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px', color: '#334155' }}>
+                  <span>{band.label}</span>
+                  <strong>{band.count} ({pct(band.count, totalStudents)}%)</strong>
+                </div>
+                <div style={{ height: '8px', borderRadius: '999px', backgroundColor: '#F1F5F9', overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      width: `${pct(band.count, totalStudents)}%`,
+                      height: '100%',
+                      backgroundColor: band.color,
+                      borderRadius: '999px',
+                    }}
+                  />
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Chart 2: Backlogs & Risk Monitoring */}
+      {/* Chart 2: Clickable Backlogs & Risk Breakdown */}
       <div
         style={{
           backgroundColor: '#FFFFFF',
@@ -158,7 +207,7 @@ export const AdminMonitoringCharts: React.FC<AdminMonitoringChartsProps> = ({
           padding: '16px',
           display: 'flex',
           flexDirection: 'column',
-          gap: '12px',
+          gap: '10px',
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -172,23 +221,68 @@ export const AdminMonitoringCharts: React.FC<AdminMonitoringChartsProps> = ({
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.8rem' }}>
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px', color: '#334155' }}>
-              <span>Clear Standing vs Backlog Students</span>
-              <strong>{clearStudentsCount} clear / {backlogStudentsCount} flagged</strong>
-            </div>
-            <div style={{ height: '10px', borderRadius: '999px', backgroundColor: '#FEE2E2', overflow: 'hidden', display: 'flex' }}>
-              <div
-                style={{
-                  width: `${pct(clearStudentsCount, totalStudents)}%`,
-                  height: '100%',
-                  backgroundColor: '#10B981',
-                }}
-              />
-            </div>
+          <div style={{ display: 'flex', gap: '6px' }}>
+            <button
+              type="button"
+              onClick={() =>
+                toggleFilter({
+                  kind: 'backlogs',
+                  value: 'clear',
+                  label: '0 Active Backlogs',
+                })
+              }
+              style={{
+                flex: 1,
+                padding: '6px 8px',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                backgroundColor:
+                  activeStudentFilter?.kind === 'backlogs' && activeStudentFilter.value === 'clear'
+                    ? '#D1FAE5'
+                    : '#F0FDF4',
+                border:
+                  activeStudentFilter?.kind === 'backlogs' && activeStudentFilter.value === 'clear'
+                    ? '1px solid #059669'
+                    : '1px solid #BBF7D0',
+                color: '#166534',
+                fontWeight: 600,
+                fontSize: '0.78rem',
+              }}
+            >
+              Clear: {clearStudentsCount}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                toggleFilter({
+                  kind: 'backlogs',
+                  value: 'flagged',
+                  label: 'Has Active Backlogs',
+                })
+              }
+              style={{
+                flex: 1,
+                padding: '6px 8px',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                backgroundColor:
+                  activeStudentFilter?.kind === 'backlogs' && activeStudentFilter.value === 'flagged'
+                    ? '#FEE2E2'
+                    : '#FEF2F2',
+                border:
+                  activeStudentFilter?.kind === 'backlogs' && activeStudentFilter.value === 'flagged'
+                    ? '1px solid #DC2626'
+                    : '1px solid #FECACA',
+                color: '#991B1B',
+                fontWeight: 600,
+                fontSize: '0.78rem',
+              }}
+            >
+              Backlogs: {backlogStudentsCount}
+            </button>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', marginTop: '4px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
             {(
               [
                 ['LOW', riskCounts.LOW, '#ECFDF5', '#065F46'],
@@ -196,26 +290,36 @@ export const AdminMonitoringCharts: React.FC<AdminMonitoringChartsProps> = ({
                 ['HIGH', riskCounts.HIGH, '#FFF7ED', '#9A3412'],
                 ['CRITICAL', riskCounts.CRITICAL, '#FEF2F2', '#991B1B'],
               ] as const
-            ).map(([label, count, bg, fg]) => (
-              <div
-                key={label}
-                style={{
-                  backgroundColor: bg,
-                  color: fg,
-                  borderRadius: '6px',
-                  padding: '6px 8px',
-                  textAlign: 'center',
-                }}
-              >
-                <div style={{ fontSize: '0.68rem', fontWeight: 700 }}>{label}</div>
-                <div style={{ fontSize: '1rem', fontWeight: 700 }}>{count}</div>
-              </div>
-            ))}
+            ).map(([label, count, bg, fg]) => {
+              const isSelected =
+                activeStudentFilter?.kind === 'risk' && activeStudentFilter.value === label;
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() =>
+                    toggleFilter({ kind: 'risk', value: label, label: `Risk: ${label}` })
+                  }
+                  style={{
+                    backgroundColor: bg,
+                    color: fg,
+                    border: isSelected ? `2px solid ${fg}` : '1px solid transparent',
+                    borderRadius: '6px',
+                    padding: '6px 6px',
+                    textAlign: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ fontSize: '0.68rem', fontWeight: 700 }}>{label}</div>
+                  <div style={{ fontSize: '1rem', fontWeight: 700 }}>{count}</div>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
 
-      {/* Chart 3: Faculty Capacity & Supervisee Load */}
+      {/* Chart 3: Clickable Faculty Mentor Load */}
       <div
         style={{
           backgroundColor: '#FFFFFF',
@@ -240,7 +344,7 @@ export const AdminMonitoringCharts: React.FC<AdminMonitoringChartsProps> = ({
             No faculty records matching filter.
           </p>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.79rem', maxHeight: '140px', overflowY: 'auto' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.79rem', maxHeight: '148px', overflowY: 'auto' }}>
             {faculty.map((f) => {
               const name = `${f.first_name} ${f.last_name}`.trim() || f.username;
               const loadPct = Math.min(100, pct(f.assigned_students_count, f.mentor_capacity_max || 10));
@@ -250,8 +354,21 @@ export const AdminMonitoringCharts: React.FC<AdminMonitoringChartsProps> = ({
                   : f.assigned_students_count >= 7
                     ? '#D97706'
                     : '#0E7490';
+              const isSelected = selectedFacultyId === f.membership_id;
               return (
-                <div key={f.membership_id}>
+                <button
+                  key={f.membership_id}
+                  type="button"
+                  onClick={() => onSelectFacultyMember(f.membership_id)}
+                  style={{
+                    background: isSelected ? '#F0FDFA' : 'transparent',
+                    border: isSelected ? '1px solid #0E7490' : '1px solid transparent',
+                    borderRadius: '6px',
+                    padding: '4px 6px',
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                  }}
+                >
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px', color: '#334155' }}>
                     <span>
                       {name} <span style={{ color: '#64748B' }}>({f.role})</span>
@@ -270,7 +387,7 @@ export const AdminMonitoringCharts: React.FC<AdminMonitoringChartsProps> = ({
                       }}
                     />
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -285,6 +402,7 @@ interface AdminStudentDataListProps {
   detail: GovernanceUserDetailResponse | null;
   isLoading: boolean;
   detailError: string | null;
+  onSelectFacultyMember?: (mentorMembershipId: string) => void;
 }
 
 export const AdminStudentDetailPanel: React.FC<AdminStudentDataListProps> = ({
@@ -292,8 +410,14 @@ export const AdminStudentDetailPanel: React.FC<AdminStudentDataListProps> = ({
   detail,
   isLoading,
   detailError,
+  onSelectFacultyMember,
 }) => {
-  const activeUser = detail || selectedSummary;
+  const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
+
+  const activeUser =
+    detail && detail.membership_id === selectedSummary.membership_id
+      ? detail
+      : selectedSummary;
   const fullName =
     `${activeUser.first_name} ${activeUser.last_name}`.trim() || activeUser.username;
   const studentDetail = detail?.student_detail || null;
@@ -316,6 +440,10 @@ export const AdminStudentDetailPanel: React.FC<AdminStudentDataListProps> = ({
     ? result.overall_risk_level
     : activeUser.overall_risk_level;
 
+  const toggleExpand = (key: string) => {
+    setExpandedRowKey((prev) => (prev === key ? null : key));
+  };
+
   return (
     <section
       aria-label={`Student academic data for ${fullName}`}
@@ -330,7 +458,6 @@ export const AdminStudentDetailPanel: React.FC<AdminStudentDataListProps> = ({
         gap: '14px',
       }}
     >
-      {/* Compact Read-Only Identity & Result Strip */}
       <div
         style={{
           display: 'flex',
@@ -372,9 +499,42 @@ export const AdminStudentDetailPanel: React.FC<AdminStudentDataListProps> = ({
                 `(${result?.programme_code || activeUser.programme_code})`}
             </span>
             <span>
-              <strong>Mentor:</strong> {activeUser.assigned_mentor?.mentor_name || 'Unassigned'}
+              <strong>Mentor:</strong>{' '}
+              {activeUser.assigned_mentor ? (
+                onSelectFacultyMember ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSelectFacultyMember(activeUser.assigned_mentor!.mentor_membership_id)
+                    }
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      color: '#0E7490',
+                      fontWeight: 600,
+                      textDecoration: 'underline',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {activeUser.assigned_mentor.mentor_name}
+                  </button>
+                ) : (
+                  activeUser.assigned_mentor.mentor_name
+                )
+              ) : (
+                'Unassigned'
+              )}
             </span>
           </div>
+          {result?.curriculum_version && (
+            <div style={{ fontSize: '0.78rem', color: '#64748B', marginTop: '4px' }}>
+              Curriculum {result.curriculum_version}
+              {result.enrollment_term ? ` · Intake ${result.enrollment_term}` : ''}
+              {result.expected_graduation_term ? ` → Expected Grad ${result.expected_graduation_term}` : ''}
+              {` · Standing: ${result.status}`}
+            </div>
+          )}
         </div>
 
         {/* Result Summary Numbers */}
@@ -436,28 +596,45 @@ export const AdminStudentDetailPanel: React.FC<AdminStudentDataListProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {backlogs.map((bl) => (
-                      <tr key={bl.id} style={{ borderTop: '1px solid #FEE2E2' }}>
-                        <td style={{ padding: '7px 10px', fontWeight: 600 }}>
-                          {bl.course_code} — {bl.course_title}
-                        </td>
-                        <td style={{ padding: '7px 10px' }}>{bl.term_code || '—'}</td>
-                        <td style={{ padding: '7px 10px' }}>
-                          <Badge variant={getGradeBadgeVariant(bl.status, bl.grade)} size="sm">{bl.grade}</Badge>
-                        </td>
-                        <td style={{ padding: '7px 10px', color: '#475569' }}>{bl.reason}</td>
-                        <td style={{ padding: '7px 10px' }}>
-                          <Badge variant={bl.retaking_term ? 'warning' : 'danger'} size="sm">{bl.retake_status}</Badge>
-                        </td>
-                      </tr>
-                    ))}
+                    {backlogs.map((bl) => {
+                      const rowKey = `bl-${bl.id}`;
+                      const isExpanded = expandedRowKey === rowKey;
+                      return (
+                        <React.Fragment key={rowKey}>
+                          <tr
+                            onClick={() => toggleExpand(rowKey)}
+                            style={{ borderTop: '1px solid #FEE2E2', cursor: 'pointer' }}
+                          >
+                            <td style={{ padding: '7px 10px', fontWeight: 600 }}>
+                              {bl.course_code} — {bl.course_title}
+                            </td>
+                            <td style={{ padding: '7px 10px' }}>{bl.term_code || '—'}</td>
+                            <td style={{ padding: '7px 10px' }}>
+                              <Badge variant={getGradeBadgeVariant(bl.status, bl.grade)} size="sm">{bl.grade}</Badge>
+                            </td>
+                            <td style={{ padding: '7px 10px', color: '#475569' }}>{bl.reason}</td>
+                            <td style={{ padding: '7px 10px' }}>
+                              <Badge variant={bl.retaking_term ? 'warning' : 'danger'} size="sm">{bl.retake_status}</Badge>
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr style={{ backgroundColor: '#FFF5F5' }}>
+                              <td colSpan={5} style={{ padding: '6px 12px', fontSize: '0.78rem', color: '#7F1D1D' }}>
+                                Attempt #{bl.attempt_number} · Credits: {bl.credits.toFixed(1)} · Status: {bl.status}
+                                {bl.retaking_term ? ` · Enrolled for retake in ${bl.retaking_term}` : ''}
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
           </div>
 
-          {/* Courses Flat Monitoring List */}
+          {/* Courses Clickable Monitoring List */}
           <div data-testid="student-courses-section">
             <h4 style={{ margin: '0 0 6px 0', fontSize: '0.88rem', color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <BookOpen size={15} color="#0E7490" />
@@ -466,7 +643,7 @@ export const AdminStudentDetailPanel: React.FC<AdminStudentDataListProps> = ({
             {transcript.length === 0 && planned.length === 0 && transfers.length === 0 && exemptions.length === 0 ? (
               <p style={{ margin: 0, fontSize: '0.82rem', color: '#64748B' }}>No courses recorded.</p>
             ) : (
-              <div style={{ overflowX: 'auto', maxHeight: '280px', border: '1px solid #E2E8F0', borderRadius: '6px' }}>
+              <div style={{ overflowX: 'auto', maxHeight: '300px', border: '1px solid #E2E8F0', borderRadius: '6px' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.81rem' }}>
                   <thead style={{ position: 'sticky', top: 0, backgroundColor: '#F8FAFC', zIndex: 1 }}>
                     <tr style={{ textAlign: 'left', color: '#334155', borderBottom: '1px solid #E2E8F0' }}>
@@ -478,32 +655,64 @@ export const AdminStudentDetailPanel: React.FC<AdminStudentDataListProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {transcript.map((c) => (
-                      <tr key={c.id} style={{ borderTop: '1px solid #F1F5F9' }}>
-                        <td style={{ padding: '6px 10px', fontWeight: 500 }}>{c.term_code}</td>
-                        <td style={{ padding: '6px 10px' }}>
-                          <strong>{c.course_code}</strong> — {c.course_title}
-                        </td>
-                        <td style={{ padding: '6px 10px' }}>
-                          <Badge variant={getGradeBadgeVariant(c.status, c.grade)} size="sm">{c.grade}</Badge>
-                        </td>
-                        <td style={{ padding: '6px 10px' }}>{c.credits_earned.toFixed(1)} / {c.credits_attempted.toFixed(1)}</td>
-                        <td style={{ padding: '6px 10px' }}>{c.status}</td>
-                      </tr>
-                    ))}
-                    {planned.map((p) => (
-                      <tr key={`plan-${p.id}`} style={{ borderTop: '1px solid #F1F5F9', backgroundColor: '#F8FAFC' }}>
-                        <td style={{ padding: '6px 10px', color: '#64748B' }}>{p.term_code || `Term ${p.term_index}`}</td>
-                        <td style={{ padding: '6px 10px' }}>
-                          <strong>{p.course_code}</strong> — {p.course_title}
-                        </td>
-                        <td style={{ padding: '6px 10px' }}>
-                          <Badge variant="neutral" size="sm">PLANNED</Badge>
-                        </td>
-                        <td style={{ padding: '6px 10px' }}>{p.credits.toFixed(1)}</td>
-                        <td style={{ padding: '6px 10px', color: '#64748B' }}>Planned</td>
-                      </tr>
-                    ))}
+                    {transcript.map((c) => {
+                      const rowKey = `tr-${c.id}`;
+                      const isExpanded = expandedRowKey === rowKey;
+                      return (
+                        <React.Fragment key={rowKey}>
+                          <tr
+                            onClick={() => toggleExpand(rowKey)}
+                            style={{ borderTop: '1px solid #F1F5F9', cursor: 'pointer' }}
+                          >
+                            <td style={{ padding: '6px 10px', fontWeight: 500 }}>{c.term_code}</td>
+                            <td style={{ padding: '6px 10px' }}>
+                              <strong>{c.course_code}</strong> — {c.course_title}
+                            </td>
+                            <td style={{ padding: '6px 10px' }}>
+                              <Badge variant={getGradeBadgeVariant(c.status, c.grade)} size="sm">{c.grade}</Badge>
+                            </td>
+                            <td style={{ padding: '6px 10px' }}>{c.credits_earned.toFixed(1)} / {c.credits_attempted.toFixed(1)}</td>
+                            <td style={{ padding: '6px 10px' }}>{c.status}</td>
+                          </tr>
+                          {isExpanded && (
+                            <tr style={{ backgroundColor: '#F8FAFC' }}>
+                              <td colSpan={5} style={{ padding: '6px 12px', fontSize: '0.78rem', color: '#475569' }}>
+                                {c.term_name || c.term_code} · Attempt #{c.attempt_number} · Verification: {c.verification_status} · Credits Earned {c.credits_earned.toFixed(1)} of {c.credits_attempted.toFixed(1)}
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                    {planned.map((p) => {
+                      const rowKey = `pl-${p.id}`;
+                      const isExpanded = expandedRowKey === rowKey;
+                      return (
+                        <React.Fragment key={rowKey}>
+                          <tr
+                            onClick={() => toggleExpand(rowKey)}
+                            style={{ borderTop: '1px solid #F1F5F9', backgroundColor: '#F8FAFC', cursor: 'pointer' }}
+                          >
+                            <td style={{ padding: '6px 10px', color: '#64748B' }}>{p.term_code || `Term ${p.term_index}`}</td>
+                            <td style={{ padding: '6px 10px' }}>
+                              <strong>{p.course_code}</strong> — {p.course_title}
+                            </td>
+                            <td style={{ padding: '6px 10px' }}>
+                              <Badge variant="neutral" size="sm">PLANNED</Badge>
+                            </td>
+                            <td style={{ padding: '6px 10px' }}>{p.credits.toFixed(1)}</td>
+                            <td style={{ padding: '6px 10px', color: '#64748B' }}>Planned</td>
+                          </tr>
+                          {isExpanded && (
+                            <tr style={{ backgroundColor: '#F1F5F9' }}>
+                              <td colSpan={5} style={{ padding: '6px 12px', fontSize: '0.78rem', color: '#475569' }}>
+                                Active Degree Plan: {studentDetail.courses.active_plan_name || 'Primary Plan'} ({studentDetail.courses.active_plan_status || 'DRAFT'}) · Term #{p.term_index}
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
                     {transfers.map((tc) => (
                       <tr key={`tc-${tc.id}`} style={{ borderTop: '1px solid #F1F5F9' }}>
                         <td style={{ padding: '6px 10px', color: '#64748B' }}>Transfer</td>
@@ -521,7 +730,7 @@ export const AdminStudentDetailPanel: React.FC<AdminStudentDataListProps> = ({
                       <tr key={`ex-${ex.id}`} style={{ borderTop: '1px solid #F1F5F9' }}>
                         <td style={{ padding: '6px 10px', color: '#64748B' }}>Exempt</td>
                         <td style={{ padding: '6px 10px' }}>
-                          <strong>{ex.course_code}</strong> — {ex.course_title}
+                          <strong>{ex.course_code}</strong> — {ex.course_title} ({ex.reason})
                         </td>
                         <td style={{ padding: '6px 10px' }}>
                           <Badge variant="info" size="sm">EX</Badge>
@@ -546,6 +755,7 @@ interface AdminFacultyDataListProps {
   detail: GovernanceUserDetailResponse | null;
   isLoading: boolean;
   detailError: string | null;
+  onSelectStudentMember?: (studentMembershipId: string) => void;
 }
 
 export const AdminFacultyDetailPanel: React.FC<AdminFacultyDataListProps> = ({
@@ -553,14 +763,22 @@ export const AdminFacultyDetailPanel: React.FC<AdminFacultyDataListProps> = ({
   detail,
   isLoading,
   detailError,
+  onSelectStudentMember,
 }) => {
-  const activeFaculty = detail || selectedSummary;
+  const [expandedReviewId, setExpandedReviewId] = useState<string | null>(null);
+
+  const activeFaculty =
+    detail && detail.membership_id === selectedSummary.membership_id
+      ? detail
+      : selectedSummary;
   const fullName =
     `${activeFaculty.first_name} ${activeFaculty.last_name}`.trim() ||
     activeFaculty.username;
   const facultyDetail = detail?.faculty_detail || null;
   const assignedStudents =
     facultyDetail?.assigned_students || activeFaculty.assigned_students || [];
+  const recentReviews = facultyDetail?.recent_reviews || [];
+  const rectifications = facultyDetail?.rectifications || [];
 
   return (
     <section
@@ -632,7 +850,7 @@ export const AdminFacultyDetailPanel: React.FC<AdminFacultyDataListProps> = ({
         </div>
       )}
 
-      {/* Students Under This Faculty Member (Read-Only Monitoring List) */}
+      {/* Students Under This Faculty Member */}
       <div data-testid="faculty-students-section">
         <h4 style={{ margin: '0 0 8px 0', fontSize: '0.88rem', color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
           <GraduationCap size={15} color="#0E7490" />
@@ -661,10 +879,38 @@ export const AdminFacultyDetailPanel: React.FC<AdminFacultyDataListProps> = ({
               </thead>
               <tbody>
                 {assignedStudents.map((stu) => (
-                  <tr key={stu.assignment_id} style={{ borderTop: '1px solid #F1F5F9' }}>
+                  <tr
+                    key={stu.assignment_id}
+                    onClick={() => onSelectStudentMember?.(stu.student_membership_id)}
+                    style={{
+                      borderTop: '1px solid #F1F5F9',
+                      cursor: onSelectStudentMember ? 'pointer' : 'default',
+                    }}
+                  >
                     <td style={{ padding: '7px 10px', fontFamily: 'monospace' }}>{stu.registration_number || '—'}</td>
                     <td style={{ padding: '7px 10px', fontWeight: 600 }}>
-                      {stu.student_name}{' '}
+                      {onSelectStudentMember ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectStudentMember(stu.student_membership_id);
+                          }}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            color: '#0E7490',
+                            fontWeight: 600,
+                            textDecoration: 'underline',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {stu.student_name}
+                        </button>
+                      ) : (
+                        stu.student_name
+                      )}{' '}
                       <span style={{ color: '#64748B', fontWeight: 400 }}>@{stu.student_username}</span>
                     </td>
                     <td style={{ padding: '7px 10px' }}>{stu.programme_code || 'Unenrolled'}</td>
@@ -697,6 +943,218 @@ export const AdminFacultyDetailPanel: React.FC<AdminFacultyDataListProps> = ({
           </div>
         )}
       </div>
+
+      {/* Review Decisions & Rectifications Lists */}
+      {(recentReviews.length > 0 || rectifications.length > 0) && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
+          {recentReviews.length > 0 && (
+            <div>
+              <h4 style={{ margin: '0 0 6px 0', fontSize: '0.86rem', color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <ClipboardList size={14} color="#0E7490" />
+                Recent Plan Reviews ({recentReviews.length})
+              </h4>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
+                {recentReviews.slice(0, 5).map((rv) => {
+                  const isExpanded = expandedReviewId === rv.id;
+                  return (
+                    <button
+                      key={rv.id}
+                      type="button"
+                      onClick={() => setExpandedReviewId((prev) => (prev === rv.id ? null : rv.id))}
+                      style={{
+                        textAlign: 'left',
+                        padding: '8px 10px',
+                        borderRadius: '6px',
+                        border: '1px solid #E2E8F0',
+                        backgroundColor: '#F8FAFC',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
+                        <strong>{rv.student_name}</strong>
+                        <Badge variant={rv.action === 'APPROVE' ? 'success' : 'warning'} size="sm">
+                          {rv.action}
+                        </Badge>
+                      </div>
+                      <div style={{ color: '#475569', marginTop: '2px' }}>
+                        {rv.plan_name} (v{rv.version_number})
+                      </div>
+                      {isExpanded && rv.comments && (
+                        <div style={{ marginTop: '4px', color: '#334155', borderTop: '1px solid #E2E8F0', paddingTop: '4px' }}>
+                          {rv.comments}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {rectifications.length > 0 && (
+            <div>
+              <h4 style={{ margin: '0 0 6px 0', fontSize: '0.86rem', color: '#0F172A' }}>
+                Curriculum Rectifications ({rectifications.length})
+              </h4>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
+                {rectifications.slice(0, 5).map((rt) => {
+                  const isExpanded = expandedReviewId === rt.id;
+                  return (
+                    <button
+                      key={rt.id}
+                      type="button"
+                      onClick={() => setExpandedReviewId((prev) => (prev === rt.id ? null : rt.id))}
+                      style={{
+                        textAlign: 'left',
+                        padding: '8px 10px',
+                        borderRadius: '6px',
+                        border: '1px solid #E2E8F0',
+                        backgroundColor: '#F8FAFC',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
+                        <strong>{rt.title}</strong>
+                        <Badge variant="info" size="sm">{rt.status}</Badge>
+                      </div>
+                      <div style={{ color: '#475569', marginTop: '2px' }}>
+                        Student: {rt.student_name}
+                      </div>
+                      {isExpanded && rt.suggestion && (
+                        <div style={{ marginTop: '4px', color: '#334155', borderTop: '1px solid #E2E8F0', paddingTop: '4px' }}>
+                          {rt.suggestion}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+};
+
+interface AdminCoordinatorDetailPanelProps {
+  selectedSummary: GovernanceUserItem;
+  detail: GovernanceUserDetailResponse | null;
+}
+
+export const AdminCoordinatorDetailPanel: React.FC<AdminCoordinatorDetailPanelProps> = ({
+  selectedSummary,
+  detail,
+}) => {
+  const coordinator =
+    detail && detail.membership_id === selectedSummary.membership_id
+      ? detail
+      : selectedSummary;
+  const fullName =
+    `${coordinator.first_name} ${coordinator.last_name}`.trim() ||
+    coordinator.username;
+
+  return (
+    <section
+      aria-label={`Coordinator details for ${fullName}`}
+      data-testid="admin-coordinator-detail-panel"
+      style={{
+        backgroundColor: '#FFFFFF',
+        border: '1px solid #CBD5E1',
+        borderRadius: '10px',
+        padding: '18px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '10px',
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <ShieldCheck size={18} color="#0E7490" />
+          <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#0F172A' }}>{fullName}</h3>
+          <Badge variant="info" size="sm">{coordinator.role}</Badge>
+          <Badge variant="neutral" size="sm">{coordinator.registration_number}</Badge>
+          <Badge variant={coordinator.is_active ? 'success' : 'danger'} size="sm">
+            {coordinator.is_active ? 'Active' : 'Revoked'}
+          </Badge>
+        </div>
+        <span style={{ fontSize: '0.82rem', color: '#475569' }}>
+          Preferred: <strong>{coordinator.preferred_name || fullName}</strong>
+        </span>
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '0.82rem', color: '#475569' }}>
+        <span>@{coordinator.username}</span>
+        <span>{coordinator.email}</span>
+        <span>Phone: {coordinator.phone_number || '—'}</span>
+        <span>Institution: {coordinator.institution_code}</span>
+        <span>Reviews Logged: {coordinator.reviewed_plans_count}</span>
+      </div>
+    </section>
+  );
+};
+
+interface AdminSignUpDetailPanelProps {
+  request: SignUpRequestItem;
+}
+
+export const AdminSignUpDetailPanel: React.FC<AdminSignUpDetailPanelProps> = ({
+  request,
+}) => {
+  const fullName =
+    `${request.first_name} ${request.last_name}`.trim() || request.username;
+
+  return (
+    <section
+      aria-label={`Sign-up application details for ${fullName}`}
+      data-testid="admin-signup-detail-panel"
+      style={{
+        backgroundColor: '#FFFFFF',
+        border: '1px solid #CBD5E1',
+        borderRadius: '10px',
+        padding: '18px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px',
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <UserCheck size={18} color="#0E7490" />
+          <h3 style={{ margin: 0, fontSize: '1.02rem', color: '#0F172A' }}>{fullName}</h3>
+          <Badge variant="info" size="sm">{request.requested_role}</Badge>
+          <Badge
+            variant={
+              request.status === 'APPROVED'
+                ? 'success'
+                : request.status === 'REJECTED'
+                  ? 'danger'
+                  : 'warning'
+            }
+            size="sm"
+          >
+            {request.status}
+          </Badge>
+        </div>
+        <span style={{ fontSize: '0.8rem', color: '#64748B' }}>
+          ID: {request.registration_number || 'Pending assignment'}
+        </span>
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '0.82rem', color: '#475569' }}>
+        <span>@{request.username}</span>
+        <span>{request.email}</span>
+        <span>Institution: {request.institution_code || 'AUST'}</span>
+        {request.reviewed_by_username && <span>Reviewed by: @{request.reviewed_by_username}</span>}
+      </div>
+      {request.notes && (
+        <div style={{ fontSize: '0.82rem', color: '#334155', backgroundColor: '#F8FAFC', padding: '8px 10px', borderRadius: '6px' }}>
+          <strong>Applicant Note:</strong> {request.notes}
+        </div>
+      )}
+      {request.review_notes && (
+        <div style={{ fontSize: '0.82rem', color: '#334155', backgroundColor: '#F0FDFA', padding: '8px 10px', borderRadius: '6px' }}>
+          <strong>Review Note:</strong> {request.review_notes}
+        </div>
+      )}
     </section>
   );
 };
