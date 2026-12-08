@@ -76,7 +76,10 @@ class PlanSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "row_version", "created_at", "updated_at"]
+        read_only_fields = ["id", "institution", "row_version", "created_at", "updated_at"]
+        extra_kwargs = {
+            "curriculum_version": {"required": False, "allow_null": True},
+        }
 
     def get_items_count(self, obj: Plan) -> int:
         return obj.items.count()
@@ -119,7 +122,7 @@ class PlanUpdatePayloadSerializer(serializers.Serializer):
 
 class AddCoursePayloadSerializer(serializers.Serializer):
     course_id = serializers.UUIDField(required=True)
-    planned_term_id = serializers.UUIDField(required=True)
+    planned_term_id = serializers.IntegerField(required=True)
     term_index = serializers.IntegerField(required=True, min_value=1)
     position = serializers.IntegerField(required=False, min_value=0)
     expected_row_version = serializers.IntegerField(required=False)
@@ -128,7 +131,7 @@ class AddCoursePayloadSerializer(serializers.Serializer):
 
 class MoveCoursePayloadSerializer(serializers.Serializer):
     plan_item_id = serializers.UUIDField(required=True)
-    target_term_id = serializers.UUIDField(required=True)
+    target_term_id = serializers.IntegerField(required=True)
     target_term_index = serializers.IntegerField(required=True, min_value=1)
     target_position = serializers.IntegerField(required=False, default=0, min_value=0)
     expected_row_version = serializers.IntegerField(required=False)
@@ -144,7 +147,7 @@ class SubmitPlanPayloadSerializer(serializers.Serializer):
 
 
 class WhatIfPayloadSerializer(serializers.Serializer):
-    student_record_id = serializers.UUIDField(required=True)
+    student_record_id = serializers.IntegerField(required=True)
     target_curriculum_version_id = serializers.UUIDField(required=True)
     plan_id = serializers.UUIDField(required=False, allow_null=True)
 

@@ -16,9 +16,11 @@ import { PlanSimulationPanel } from '../components/planning/PlanSimulationPanel'
 import { PlanVersionDiffModal } from '../components/planning/PlanVersionDiffModal';
 import { WhatIfModal } from '../components/planning/WhatIfModal';
 import { SectionSearchBar } from '../components/Search';
+import { useAuth } from '../context/AuthContext';
 import styles from './DegreePlannerPage.module.css';
 
 export const DegreePlannerPage: React.FC = () => {
+  const { user, isModerator } = useAuth();
   const [studentRecords, setStudentRecords] = useState<StudentRecord[]>([]);
   const [selectedRecordId, setSelectedRecordId] = useState<string>('');
   const [studentFilterQuery, setStudentFilterQuery] = useState('');
@@ -39,6 +41,9 @@ export const DegreePlannerPage: React.FC = () => {
   const [whatIfModalOpen, setWhatIfModalOpen] = useState(false);
   const [submitDialogOpen, setSubmitDialogOpen] = useState(false);
   const [submissionNote, setSubmissionNote] = useState('');
+  const [editPlanDialogOpen, setEditPlanDialogOpen] = useState(false);
+  const [editPlanName, setEditPlanName] = useState('');
+  const [editPlanPrimary, setEditPlanPrimary] = useState(false);
 
   // 1. Initial Load: Student Records, Academic Terms, Courses
   useEffect(() => {
@@ -69,7 +74,7 @@ export const DegreePlannerPage: React.FC = () => {
         setCatalogCourses(coursesList);
 
         if (recordsList.length > 0) {
-          setSelectedRecordId(recordsList[0].id);
+          setSelectedRecordId(String(recordsList[0].id));
         } else {
           setLoading(false);
         }
@@ -176,6 +181,70 @@ export const DegreePlannerPage: React.FC = () => {
       .catch((err) => {
         setError(err.message || 'Failed to create degree plan.');
         setLoading(false);
+      });
+  };
+
+  // 4b. Edit & Delete Plan (Admins, Moderators, and owners on editable plans)
+  const canEditOrDeletePlan =
+    !!activePlan &&
+    (Boolean(isModerator) ||
+      !user ||
+      activePlan.status === 'DRAFT' ||
+      activePlan.status === 'RETURNED' ||
+      activePlan.status === 'REJECTED');
+
+  const openEditPlanDialog = () => {
+    if (!activePlan) return;
+    setEditPlanName(activePlan.name);
+    setEditPlanPrimary(Boolean(activePlan.is_primary));
+    setEditPlanDialogOpen(true);
+  };
+
+  const handleConfirmEditPlan = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePlan || !editPlanName.trim()) return;
+    setIsMutating(true);
+    setError(null);
+    setConflictError(null);
+    planningApi
+      .updatePlan(activePlan.id, {
+        name: editPlanName.trim(),
+        is_primary: editPlanPrimary,
+        expected_row_version: activePlan.row_version,
+      })
+      .then((updated) => {
+        setEditPlanDialogOpen(false);
+        setActivePlan(updated);
+        loadPlans(selectedRecordId, updated.id, true);
+      })
+      .catch((err) => {
+        if (err.status === 409) {
+          setConflictError('Conflict: This plan was modified elsewhere. Reloading latest version...');
+          loadPlans(selectedRecordId, activePlan.id, true);
+        } else {
+          setError(err.message || 'Failed to update degree plan.');
+        }
+      })
+      .finally(() => {
+        setIsMutating(false);
+      });
+  };
+
+  const handleDeletePlan = () => {
+    if (!activePlan || isMutating) return;
+    setIsMutating(true);
+    setError(null);
+    setConflictError(null);
+    planningApi
+      .deletePlan(activePlan.id)
+      .then(() => {
+        loadPlans(selectedRecordId, undefined, true);
+      })
+      .catch((err) => {
+        setError(err.message || 'Failed to delete degree plan.');
+      })
+      .finally(() => {
+        setIsMutating(false);
       });
   };
 
@@ -326,7 +395,9 @@ export const DegreePlannerPage: React.FC = () => {
     return regNo.includes(q) || sName.includes(q) || r.programme_code.toLowerCase().includes(q);
   });
 
-  const activeStudentRecord = studentRecords.find((r) => r.id === selectedRecordId);
+  const activeStudentRecord = studentRecords.find(
+    (r) => String(r.id) === String(selectedRecordId)
+  );
 
   return (
     <div className={styles.pageContainer} data-testid="degree-planner-page">
@@ -353,8 +424,8 @@ export const DegreePlannerPage: React.FC = () => {
                     const sName = `${r.student_preferred_name || ''} ${r.student_first_name || ''} ${r.student_last_name || ''} ${r.student_username}`.toLowerCase();
                     return regNo.includes(q) || sName.includes(q);
                   });
-                  if (matched && matched.id !== selectedRecordId) {
-                    setSelectedRecordId(matched.id);
+                  if (matched && String(matched.id) !== String(selectedRecordId)) {
+                    setSelectedRecordId(String(matched.id));
                   }
                 }}
                 placeholder="Filter advisees by Reg No, Name..."
@@ -441,6 +512,29 @@ export const DegreePlannerPage: React.FC = () => {
           >
             + New Plan
           </button>
+
+          {canEditOrDeletePlan && activePlan && (
+            <>
+              <button
+                type="button"
+                className={styles.btnPrimary}
+                style={{ background: 'var(--color-surface-pure)', color: 'var(--color-slate-700)', border: '1px solid #CBD5E1' }}
+                onClick={openEditPlanDialog}
+                data-testid="edit-plan-btn"
+              >
+                Edit Plan
+              </button>
+              <button
+                type="button"
+                className={styles.btnPrimary}
+                style={{ background: '#FEF2F2', color: '#B91C1C', border: '1px solid #FCA5A5' }}
+                onClick={handleDeletePlan}
+                data-testid="delete-plan-btn"
+              >
+                Delete Plan
+              </button>
+            </>
+          )}
         </div>
       </header>
 
@@ -659,6 +753,76 @@ export const DegreePlannerPage: React.FC = () => {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Edit Plan Dialog */}
+      {editPlanDialogOpen && activePlan && (
+        <div
+          className={styles.submitDialogBackdrop}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-plan-dialog-title"
+          data-testid="edit-plan-dialog"
+        >
+          <form onSubmit={handleConfirmEditPlan} className={styles.submitDialogContent}>
+            <h2
+              id="edit-plan-dialog-title"
+              style={{
+                fontFamily: 'var(--font-family-serif)',
+                fontSize: 'var(--font-size-lg)',
+                margin: 0,
+              }}
+            >
+              Edit Degree Plan
+            </h2>
+            <div>
+              <label
+                htmlFor="edit-plan-name-input"
+                style={{
+                  display: 'block',
+                  fontSize: 'var(--font-size-xs)',
+                  fontWeight: 600,
+                  marginBottom: 'var(--space-1)',
+                }}
+              >
+                Plan Name
+              </label>
+              <input
+                id="edit-plan-name-input"
+                type="text"
+                value={editPlanName}
+                onChange={(e) => setEditPlanName(e.target.value)}
+                required
+                style={{ width: '100%', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: 'var(--font-size-sm)' }}>
+              <input
+                type="checkbox"
+                checked={editPlanPrimary}
+                onChange={(e) => setEditPlanPrimary(e.target.checked)}
+              />
+              Set as Primary Plan
+            </label>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--space-3)' }}>
+              <button
+                type="button"
+                className={styles.btnPrimary}
+                style={{ background: 'var(--color-surface-pure)', color: 'var(--color-slate-700)' }}
+                onClick={() => setEditPlanDialogOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className={styles.btnPrimary}
+                data-testid="confirm-edit-plan-btn"
+              >
+                Save Changes
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

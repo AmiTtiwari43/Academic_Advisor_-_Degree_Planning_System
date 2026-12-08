@@ -493,4 +493,83 @@ describe('DegreePlannerPage Component', () => {
       'Conflict: This plan was modified in another session. Reloading latest plan...'
     );
   });
+
+  it('supports numeric AcademicTerm and StudentRecord IDs from Django API when moving and removing courses', async () => {
+    const numericTerms = mockTerms.map((t, idx) => ({
+      ...t,
+      id: (idx + 10) as unknown as string,
+    }));
+    const numericPlan: Plan = {
+      ...mockPlan,
+      items: [
+        {
+          ...mockPlan.items[0],
+          planned_term: 10 as unknown as string,
+        },
+      ],
+    };
+
+    vi.spyOn(academicRecordsApi, 'getStudentRecords').mockResolvedValue([
+      { ...mockStudentRecord, id: 1 as unknown as string },
+    ]);
+    vi.spyOn(academicRecordsApi, 'getAcademicTerms').mockResolvedValue(numericTerms);
+    vi.spyOn(planningApi, 'fetchPlans').mockResolvedValue([numericPlan]);
+    vi.spyOn(planningApi, 'fetchPlan').mockResolvedValue(numericPlan);
+
+    renderComponent();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('plan-item-CS101')).toBeInTheDocument();
+    });
+
+    const moveSelect = screen.getByLabelText('Move CS101 to another term');
+    fireEvent.change(moveSelect, { target: { value: '11' } });
+
+    await waitFor(() => {
+      expect(planningApi.moveCourseInPlan).toHaveBeenCalledWith('plan-1', 'item-1', {
+        target_term: '11',
+        target_term_index: 2,
+      });
+    });
+
+    const removeBtn = screen.getByLabelText('Remove CS101 from Fall 2026');
+    fireEvent.click(removeBtn);
+
+    await waitFor(() => {
+      expect(planningApi.removeCourseFromPlan).toHaveBeenCalledWith('plan-1', 'item-1');
+    });
+  });
+
+  it('allows editing and deleting an active plan via Edit Plan and Delete Plan controls', async () => {
+    vi.spyOn(planningApi, 'updatePlan').mockResolvedValue({
+      ...mockPlan,
+      name: 'Updated Plan Name',
+      row_version: 2,
+    });
+    vi.spyOn(planningApi, 'deletePlan').mockResolvedValue(undefined);
+
+    renderComponent();
+
+    const editBtn = await screen.findByTestId('edit-plan-btn');
+    fireEvent.click(editBtn);
+
+    const nameInput = screen.getByLabelText(/Plan Name/i);
+    fireEvent.change(nameInput, { target: { value: 'Updated Plan Name' } });
+    fireEvent.click(screen.getByTestId('confirm-edit-plan-btn'));
+
+    await waitFor(() => {
+      expect(planningApi.updatePlan).toHaveBeenCalledWith('plan-1', {
+        name: 'Updated Plan Name',
+        is_primary: true,
+        expected_row_version: 1,
+      });
+    });
+
+    const deleteBtn = screen.getByTestId('delete-plan-btn');
+    fireEvent.click(deleteBtn);
+
+    await waitFor(() => {
+      expect(planningApi.deletePlan).toHaveBeenCalledWith('plan-1');
+    });
+  });
 });

@@ -40,11 +40,11 @@ export const SemesterColumnGrid: React.FC<SemesterColumnGridProps> = ({
         {terms.map((term, idx) => {
           const termIndex = idx + 1;
           const termItems = safeItems.filter(
-            (it) => it.planned_term === term.id || it.term_index === termIndex
+            (it) => String(it.planned_term) === String(term.id) || it.term_index === termIndex
           );
 
           const termStatus = simulationReport?.terms.find(
-            (t) => t.term_id === term.id || t.term_index === termIndex
+            (t) => String(t.term_id) === String(term.id) || t.term_index === termIndex
           );
 
           return (

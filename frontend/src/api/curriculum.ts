@@ -135,6 +135,9 @@ export const curriculumApi = {
   getProgramme: (id: string) => apiClient.get<Programme>(`/api/v1/programmes/${id}/`),
   createProgramme: (data: Partial<Programme>) =>
     apiClient.post<Programme>('/api/v1/programmes/', data),
+  updateProgramme: (id: string, data: Partial<Programme>) =>
+    apiClient.patch<Programme>(`/api/v1/programmes/${id}/`, data),
+  deleteProgramme: (id: string) => apiClient.delete(`/api/v1/programmes/${id}/`),
 
   // Curriculum Versions
   getCurriculumVersion: (id: string) =>
@@ -160,10 +163,15 @@ export const curriculumApi = {
   // Courses Catalog
   getCourses: () => apiClient.get<Course[]>('/api/v1/courses/'),
   createCourse: (data: Partial<Course>) => apiClient.post<Course>('/api/v1/courses/', data),
+  updateCourse: (id: string, data: Partial<Course>) =>
+    apiClient.patch<Course>(`/api/v1/courses/${id}/`, data),
+  deleteCourse: (id: string) => apiClient.delete(`/api/v1/courses/${id}/`),
 
   // Requirement Groups
   createRequirementGroup: (data: Record<string, unknown>) =>
     apiClient.post<RequirementGroup>('/api/v1/requirement-groups/', data),
+  updateRequirementGroup: (id: string, data: Record<string, unknown>) =>
+    apiClient.patch<RequirementGroup>(`/api/v1/requirement-groups/${id}/`, data),
   deleteRequirementGroup: (id: string) =>
     apiClient.delete(`/api/v1/requirement-groups/${id}/`),
   addCourseToGroup: (groupId: string, courseId: string, isMandatory = true) =>
@@ -179,6 +187,8 @@ export const curriculumApi = {
   // Prerequisite Rules
   createPrerequisiteRule: (data: Record<string, unknown>) =>
     apiClient.post<PrerequisiteRule>('/api/v1/prerequisite-rules/', data),
+  updatePrerequisiteRule: (id: string, data: Record<string, unknown>) =>
+    apiClient.patch<PrerequisiteRule>(`/api/v1/prerequisite-rules/${id}/`, data),
   deletePrerequisiteRule: (id: string) =>
     apiClient.delete(`/api/v1/prerequisite-rules/${id}/`),
 

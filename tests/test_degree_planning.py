@@ -429,3 +429,112 @@ class TestDegreePlanningAndSimulation:
         assert resp.status_code == status.HTTP_200_OK
         plan.refresh_from_db()
         assert plan.status == PlanStatus.DRAFT  # Server kept DRAFT status
+
+    def test_advisor_can_create_filter_and_edit_assigned_advisee_plan_courses(self, planning_environment):
+        """Assigned advisor (e.g. Mentor Chen) can filter plans by student_record and add/move/remove courses via API."""
+        env = planning_environment
+        rec = env["record"]
+        c = env["courses"]
+        t = env["terms"]
+        advisor = env["users"]["advisor"]
+        unassigned_advisor = env["users"]["unassigned_advisor"]
+
+        client = APIClient()
+        client.force_authenticate(user=advisor)
+
+        # 1. Create plan via API without manually passing institution or curriculum_version
+        create_resp = client.post(
+            "/api/v1/plans/",
+            {"student_record": str(rec.id), "name": "Advisor Assisted Plan", "is_primary": True},
+            format="json",
+        )
+        assert create_resp.status_code == status.HTTP_201_CREATED
+        plan_id = create_resp.data["id"]
+
+        # 2. Filter plans by student_record query parameter
+        list_resp = client.get(f"/api/v1/plans/?student_record={rec.id}")
+        assert list_resp.status_code == status.HTTP_200_OK
+        results = list_resp.data.get("results", list_resp.data)
+        assert len(results) == 1
+        assert results[0]["id"] == plan_id
+
+        # 3. Add course to plan
+        add_resp = client.post(
+            f"/api/v1/plans/{plan_id}/add-course/",
+            {
+                "course_id": str(c["cs101"].id),
+                "planned_term_id": str(t["f26"].id),
+                "term_index": 1,
+            },
+            format="json",
+        )
+        assert add_resp.status_code == status.HTTP_201_CREATED
+        item_id = add_resp.data["id"]
+
+        # 4. Move already allocated course to another term
+        move_resp = client.post(
+            f"/api/v1/plans/{plan_id}/move-course/",
+            {
+                "plan_item_id": item_id,
+                "target_term_id": str(t["s27"].id),
+                "target_term_index": 2,
+            },
+            format="json",
+        )
+        assert move_resp.status_code == status.HTTP_200_OK
+        assert move_resp.data["planned_term"] == t["s27"].id
+        assert move_resp.data["term_index"] == 2
+
+        # 5. Remove already allocated course from plan
+        remove_resp = client.post(
+            f"/api/v1/plans/{plan_id}/remove-course/",
+            {"plan_item_id": item_id},
+            format="json",
+        )
+        assert remove_resp.status_code == status.HTTP_204_NO_CONTENT
+
+        detail_resp = client.get(f"/api/v1/plans/{plan_id}/")
+        assert detail_resp.status_code == status.HTTP_200_OK
+        assert detail_resp.data["items"] == []
+
+        # 6. What-If simulation endpoint works for assigned advisor
+        whatif_resp = client.post(
+            "/api/v1/plans/what-if/",
+            {
+                "student_record_id": str(rec.id),
+                "target_curriculum_version_id": str(env["version_ds"].id),
+                "plan_id": plan_id,
+            },
+            format="json",
+        )
+        assert whatif_resp.status_code == status.HTTP_200_OK
+
+        # 7. Unassigned advisor cannot mutate or create plans for this student
+        client.force_authenticate(user=unassigned_advisor)
+        assert (
+            client.post(
+                f"/api/v1/plans/{plan_id}/remove-course/",
+                {"plan_item_id": item_id},
+                format="json",
+            ).status_code
+            == status.HTTP_404_NOT_FOUND
+        )
+        assert (
+            client.post(
+                "/api/v1/plans/",
+                {"student_record": str(rec.id), "name": "Unauthorized Plan"},
+                format="json",
+            ).status_code
+            == status.HTTP_403_FORBIDDEN
+        )
+        assert (
+            client.post(
+                "/api/v1/plans/what-if/",
+                {
+                    "student_record_id": str(rec.id),
+                    "target_curriculum_version_id": str(env["version_ds"].id),
+                },
+                format="json",
+            ).status_code
+            == status.HTTP_403_FORBIDDEN
+        )

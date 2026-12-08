@@ -188,21 +188,27 @@ export const SemesterColumn: React.FC<SemesterColumnProps> = ({
                       onChange={(e) => {
                         const targetTermId = e.target.value;
                         if (!targetTermId) return;
-                        const targetTermObj = allTerms.find((t) => t.id === targetTermId);
-                        const targetIndex = allTerms.findIndex((t) => t.id === targetTermId) + 1;
+                        const targetTermObj = allTerms.find(
+                          (t) => String(t.id) === String(targetTermId)
+                        );
+                        const targetIndex =
+                          allTerms.findIndex((t) => String(t.id) === String(targetTermId)) + 1;
                         if (targetTermObj) {
-                          onMoveCourse(it.id, targetTermId, targetIndex);
+                          onMoveCourse(it.id, String(targetTermObj.id), targetIndex);
                         }
                       }}
                     >
                       <option value="">Move to...</option>
                       {allTerms
-                        .filter((t) => t.id !== term.id)
-                        .map((t, idx) => (
-                          <option key={t.id} value={t.id}>
-                            Term {idx + 1}: {t.code}
-                          </option>
-                        ))}
+                        .filter((t) => String(t.id) !== String(term.id))
+                        .map((t) => {
+                          const targetIdx = allTerms.findIndex((at) => String(at.id) === String(t.id)) + 1;
+                          return (
+                            <option key={t.id} value={t.id}>
+                              Term {targetIdx}: {t.code}
+                            </option>
+                          );
+                        })}
                     </select>
 
                     <button

@@ -11,8 +11,11 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.models import Role
-from accounts.permissions import get_user_roles_for_institution
+from accounts.permissions import (
+    MENTOR_ROLES,
+    MODERATOR_ROLES,
+    get_user_roles_for_institution,
+)
 from analytics.serializers import (
     AdvisorWorkloadReportSerializer,
     AnalyticsOverviewSerializer,
@@ -83,16 +86,13 @@ def _check_analytics_authorization(request: Request, institution: Institution) -
     Cross-institution users are denied with 404 Not Found to prevent data existence leakage.
     """
     roles = get_user_roles_for_institution(request.user, institution)
+    if request.user.is_superuser:
+        return set(roles) | {r.value for r in MODERATOR_ROLES}
     if not roles:
         raise Http404("Institution not found.")
 
     roles_set = set(roles)
-    allowed_roles = {
-        Role.ADVISOR.value,
-        Role.COORDINATOR.value,
-        Role.HOD.value,
-        Role.ADMIN.value,
-    }
+    allowed_roles = {r.value for r in MODERATOR_ROLES + MENTOR_ROLES}
     if not roles_set.intersection(allowed_roles):
         raise PermissionDenied("Students are not authorized to access institutional analytics.")
 
@@ -249,9 +249,9 @@ class AdvisorWorkloadReportView(BaseAnalyticsReportView):
         roles = _check_analytics_authorization(request, institution)
 
         advisor_id = request.query_params.get("advisor_id")
-        # If user is strictly an advisor (not Coordinator/Admin), default or scope to their own workload
-        if Role.ADVISOR.value in roles and not roles.intersection(
-            {Role.COORDINATOR.value, Role.HOD.value, Role.ADMIN.value}
+        # If user is strictly an advisor/mentor (not Moderator/Coordinator/HOD/Admin), scope to their own workload
+        if roles.intersection({r.value for r in MENTOR_ROLES}) and not roles.intersection(
+            {r.value for r in MODERATOR_ROLES}
         ):
             advisor_id = str(request.user.id)
 

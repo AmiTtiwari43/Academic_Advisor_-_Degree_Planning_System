@@ -35,9 +35,9 @@ export const CourseCatalogDrawer: React.FC<CourseCatalogDrawerProps> = ({
   };
 
   const handleQuickAdd = (courseId: string) => {
-    const termId = selectedTermByCourse[courseId] || (terms.length > 0 ? terms[0].id : '');
+    const termId = selectedTermByCourse[courseId] || (terms.length > 0 ? String(terms[0].id) : '');
     if (!termId) return;
-    const termIdx = terms.findIndex((t) => t.id === termId) + 1;
+    const termIdx = terms.findIndex((t) => String(t.id) === String(termId)) + 1;
     onAddCourse(courseId, termId, termIdx);
   };
 
@@ -69,7 +69,8 @@ export const CourseCatalogDrawer: React.FC<CourseCatalogDrawerProps> = ({
         ) : (
           filteredCourses.map((c) => {
             const isPlanned = plannedCourseCodes.has(c.code);
-            const currentSelectedTerm = selectedTermByCourse[c.id] || (terms[0]?.id ?? '');
+            const currentSelectedTerm =
+              selectedTermByCourse[c.id] || (terms[0] ? String(terms[0].id) : '');
 
             return (
               <div

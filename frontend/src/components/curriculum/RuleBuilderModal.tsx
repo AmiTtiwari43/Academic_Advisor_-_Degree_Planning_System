@@ -1,11 +1,19 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { curriculumApi, RuleHarnessResult } from '../../api/curriculum';
+
+export interface EditablePrerequisiteRule {
+  id: string;
+  course_code: string;
+  rule_json: Record<string, unknown>;
+  description: string;
+}
 
 interface RuleBuilderModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSaveRule?: (ruleJson: Record<string, unknown>, description: string) => void;
+  onSaveRule?: (ruleJson: Record<string, unknown>, description: string, ruleId?: string) => void;
   availableCourses: string[];
+  initialRule?: EditablePrerequisiteRule | null;
 }
 
 export const RuleBuilderModal: React.FC<RuleBuilderModalProps> = ({
@@ -13,6 +21,7 @@ export const RuleBuilderModal: React.FC<RuleBuilderModalProps> = ({
   onClose,
   onSaveRule,
   availableCourses,
+  initialRule = null,
 }) => {
   const [activeTab, setActiveTab] = useState<'builder' | 'harness'>('builder');
 
@@ -40,6 +49,43 @@ export const RuleBuilderModal: React.FC<RuleBuilderModalProps> = ({
   const [harnessResult, setHarnessResult] = useState<RuleHarnessResult | null>(null);
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
   const [simError, setSimError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (initialRule) {
+      const rj = initialRule.rule_json || {};
+      const ruleType = String(rj.type || 'course_completed');
+      setOperator(ruleType);
+      setRuleDescription(initialRule.description || 'Standard Course Prerequisite');
+      if (rj.course_code) {
+        setTargetCourse(String(rj.course_code));
+      }
+      if (rj.min_grade) {
+        setMinGrade(String(rj.min_grade));
+      }
+      if (rj.min_credits !== undefined) {
+        setMinCredits(Number(rj.min_credits));
+      }
+      if (rj.value !== undefined) {
+        setMinCgpa(Number(rj.value));
+      }
+      if (ruleType === 'all_of' && Array.isArray(rj.conditions)) {
+        const c0 = rj.conditions[0] as Record<string, unknown> | undefined;
+        const c1 = rj.conditions[1] as Record<string, unknown> | undefined;
+        if (c0?.course_code) setTargetCourse(String(c0.course_code));
+        if (c0?.min_grade) setMinGrade(String(c0.min_grade));
+        if (c1?.course_code) setSecondaryCourse(String(c1.course_code));
+        if (c1?.min_grade) setSecondaryGrade(String(c1.min_grade));
+      }
+    } else {
+      setOperator('course_completed');
+      setTargetCourse(availableCourses[0] || 'CS-101');
+      setMinGrade('C');
+      setMinCredits(30);
+      setMinCgpa(6.0);
+      setRuleDescription('Standard Course Prerequisite');
+    }
+  }, [isOpen, initialRule, availableCourses]);
 
   if (!isOpen) return null;
 
@@ -134,7 +180,7 @@ export const RuleBuilderModal: React.FC<RuleBuilderModalProps> = ({
 
   const handleSave = () => {
     if (onSaveRule) {
-      onSaveRule(currentAst, ruleDescription);
+      onSaveRule(currentAst, ruleDescription, initialRule?.id);
     }
     onClose();
   };
@@ -633,7 +679,7 @@ export const RuleBuilderModal: React.FC<RuleBuilderModalProps> = ({
                 color: '#FFFFFF',
               }}
             >
-              Attach Rule to Curriculum
+              {initialRule ? 'Update Prerequisite Rule' : 'Attach Rule to Curriculum'}
             </button>
           )}
         </div>

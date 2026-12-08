@@ -323,4 +323,82 @@ describe('CareerGuidancePage', () => {
 
     expect(await screen.findByText('73%')).toBeInTheDocument();
   });
+
+  it('allows Moderator and Admin to edit and delete skills and delete course mappings', async () => {
+    vi.spyOn(authContext, 'useAuth').mockReturnValue({
+      user: {
+        id: '2',
+        username: 'mod_user',
+        email: 'mod@univ.edu',
+        first_name: 'Mod',
+        last_name: 'User',
+        preferred_name: '',
+        phone_number: '',
+        memberships: [],
+        is_staff: true,
+        is_superuser: false,
+      },
+      activeMembership: {
+        id: 'm-mod',
+        institution_id: 'inst-1',
+        institution_name: 'Alpha Univ',
+        institution_code: 'ALPHA',
+        role: 'MODERATOR',
+        is_active: true,
+      },
+      activeRole: 'MODERATOR',
+      isModerator: true,
+      isAuthenticated: true,
+      isLoading: false,
+      login: vi.fn(),
+      logout: vi.fn(),
+      switchMembership: vi.fn(),
+      hasRole: (roles) => {
+        const arr = Array.isArray(roles) ? roles : [roles];
+        return arr.includes('MODERATOR');
+      },
+      refreshUser: vi.fn(),
+    });
+
+    vi.spyOn(careerApi, 'updateSkill').mockResolvedValue({
+      ...mockSkills[0],
+      name: 'Python 3 Engineering',
+    });
+    vi.spyOn(careerApi, 'deleteSkill').mockResolvedValue(undefined);
+    vi.spyOn(careerApi, 'deleteCourseSkill').mockResolvedValue(undefined);
+
+    render(<CareerGuidancePage />);
+
+    const taxonomyTab = await screen.findByRole('tab', { name: /Skills & Course Mappings/i });
+    fireEvent.click(taxonomyTab);
+
+    const editBtn = await screen.findByRole('button', { name: /Edit skill PYTHON_PROG/i });
+    fireEvent.click(editBtn);
+
+    fireEvent.change(screen.getByLabelText(/Skill Name/i), {
+      target: { value: 'Python 3 Engineering' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save Skill/i }));
+
+    await waitFor(() => {
+      expect(careerApi.updateSkill).toHaveBeenCalledWith('sk-1', {
+        code: 'PYTHON_PROG',
+        name: 'Python 3 Engineering',
+        category: 'TECHNICAL',
+        description: 'Object-oriented programming and scripting with Python.',
+      });
+    });
+
+    const deleteSkillBtn = screen.getByRole('button', { name: /Delete skill PYTHON_PROG/i });
+    fireEvent.click(deleteSkillBtn);
+    await waitFor(() => {
+      expect(careerApi.deleteSkill).toHaveBeenCalledWith('sk-1');
+    });
+
+    const deleteMapBtn = screen.getByRole('button', { name: /Delete mapping CS101-PYTHON_PROG/i });
+    fireEvent.click(deleteMapBtn);
+    await waitFor(() => {
+      expect(careerApi.deleteCourseSkill).toHaveBeenCalledWith('m-1');
+    });
+  });
 });

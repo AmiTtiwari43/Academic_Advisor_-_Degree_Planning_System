@@ -4,11 +4,31 @@ from rest_framework import permissions
 from accounts.models import AdvisorAssignment, InstitutionMembership, Role
 from institutions.models import Institution
 
-
 # Unified RBAC Role Groupings: Moderator, Mentor, Student
 MODERATOR_ROLES = [Role.COORDINATOR, Role.HOD, Role.ADMIN, Role.MODERATOR]
+ADMIN_MODERATOR_ROLES = [Role.ADMIN, Role.MODERATOR]
 MENTOR_ROLES = [Role.ADVISOR, Role.MENTOR]
 STUDENT_ROLES = [Role.STUDENT]
+
+
+def is_admin_or_moderator(
+    actor_user: User, institution: Institution | None = None
+) -> bool:
+    """
+    Determines if actor_user holds ADMIN or MODERATOR authority (or superuser).
+    """
+    if not actor_user.is_authenticated or not actor_user.is_active:
+        return False
+    if actor_user.is_superuser:
+        return True
+    if institution is not None:
+        roles = get_user_roles_for_institution(actor_user, institution)
+        return any(r in roles for r in ADMIN_MODERATOR_ROLES)
+    return InstitutionMembership.objects.filter(
+        user=actor_user,
+        role__in=ADMIN_MODERATOR_ROLES,
+        is_active=True,
+    ).exists()
 
 
 def get_user_roles_for_institution(user: User, institution: Institution) -> list[str]:

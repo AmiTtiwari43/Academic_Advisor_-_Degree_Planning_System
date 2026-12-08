@@ -85,6 +85,16 @@ export const DashboardPage: React.FC = () => {
 
   // Admin-specific state
   const [academicTerms, setAcademicTerms] = useState<AcademicTerm[]>([]);
+  const [isTermDialogOpen, setIsTermDialogOpen] = useState(false);
+  const [editingTerm, setEditingTerm] = useState<AcademicTerm | null>(null);
+  const [termCode, setTermCode] = useState('');
+  const [termName, setTermName] = useState('');
+  const [termSeason, setTermSeason] = useState<'FALL' | 'SPRING' | 'SUMMER' | 'WINTER'>('FALL');
+  const [termYear, setTermYear] = useState<number>(2026);
+  const [termStartDate, setTermStartDate] = useState('2026-09-01');
+  const [termEndDate, setTermEndDate] = useState('2026-12-15');
+  const [termActive, setTermActive] = useState<boolean>(true);
+  const [isSubmittingTerm, setIsSubmittingTerm] = useState(false);
 
   const addToast = (toast: Omit<ToastProps, 'onClose' | 'id'>) => {
     const id = Math.random().toString(36).substring(2, 9);
@@ -1396,9 +1406,87 @@ export const DashboardPage: React.FC = () => {
     );
   }
 
+  const openCreateTermDialog = () => {
+    setEditingTerm(null);
+    setTermCode('');
+    setTermName('');
+    setTermSeason('FALL');
+    setTermYear(2026);
+    setTermStartDate('2026-09-01');
+    setTermEndDate('2026-12-15');
+    setTermActive(true);
+    setIsTermDialogOpen(true);
+  };
+
+  const openEditTermDialog = (term: AcademicTerm) => {
+    setEditingTerm(term);
+    setTermCode(term.code);
+    setTermName(term.name);
+    setTermSeason(term.season);
+    setTermYear(term.year);
+    setTermStartDate(term.start_date);
+    setTermEndDate(term.end_date);
+    setTermActive(term.is_active);
+    setIsTermDialogOpen(true);
+  };
+
+  const handleSaveTerm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!termCode.trim() || !termName.trim()) return;
+    setIsSubmittingTerm(true);
+    try {
+      const payload = {
+        code: termCode.trim().toUpperCase(),
+        name: termName.trim(),
+        season: termSeason,
+        year: Number(termYear),
+        start_date: termStartDate,
+        end_date: termEndDate,
+        is_active: termActive,
+      };
+      if (editingTerm) {
+        const updated = await academicRecordsApi.updateTerm(editingTerm.id, payload);
+        setAcademicTerms((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        addToast({ type: 'success', title: 'Academic Term Updated', message: `${updated.code} saved.` });
+      } else {
+        const created = await academicRecordsApi.createTerm({
+          ...payload,
+          ...(activeMembership?.institution_id ? { institution: activeMembership.institution_id } : {}),
+        });
+        setAcademicTerms((prev) => [...prev, created]);
+        addToast({ type: 'success', title: 'Academic Term Created', message: `${created.code} added.` });
+      }
+      setIsTermDialogOpen(false);
+      setEditingTerm(null);
+    } catch (err: unknown) {
+      addToast({
+        type: 'danger',
+        title: 'Term Operation Failed',
+        message: err instanceof Error ? err.message : 'Could not save academic term.',
+      });
+    } finally {
+      setIsSubmittingTerm(false);
+    }
+  };
+
+  const handleDeleteTerm = async (term: AcademicTerm) => {
+    try {
+      await academicRecordsApi.deleteTerm(term.id);
+      setAcademicTerms((prev) => prev.filter((t) => t.id !== term.id));
+      addToast({ type: 'success', title: 'Academic Term Deleted', message: `${term.code} removed.` });
+    } catch (err: unknown) {
+      addToast({
+        type: 'danger',
+        title: 'Delete Failed',
+        message: err instanceof Error ? err.message : 'Cannot delete academic term.',
+      });
+    }
+  };
+
   // ==========================================
   // 5. SYSTEM ADMINISTRATOR VIEW
   // ==========================================
+  const canManageTerms = isModeratorRole;
   const termColumns: Column<AcademicTerm>[] = [
     { key: 'code', header: 'Term Code', width: '120px', sortable: true },
     { key: 'name', header: 'Academic Term Name', sortable: true },
@@ -1416,6 +1504,36 @@ export const DashboardPage: React.FC = () => {
         </Badge>
       ),
     },
+    ...(canManageTerms
+      ? [
+          {
+            key: 'actions',
+            header: 'Actions',
+            width: '160px',
+            align: 'right' as const,
+            render: (item: AcademicTerm) => (
+              <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openEditTermDialog(item)}
+                  aria-label={`Edit term ${item.code}`}
+                >
+                  Edit
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handleDeleteTerm(item)}
+                  aria-label={`Delete term ${item.code}`}
+                >
+                  Delete
+                </Button>
+              </div>
+            ),
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -1575,6 +1693,11 @@ export const DashboardPage: React.FC = () => {
               Institutional academic calendar sessions configured in the platform
             </span>
           </div>
+          {canManageTerms && (
+            <Button size="sm" variant="primary" onClick={openCreateTermDialog}>
+              + Add Term
+            </Button>
+          )}
         </div>
         <Table<AcademicTerm>
           columns={termColumns}
@@ -1583,6 +1706,107 @@ export const DashboardPage: React.FC = () => {
           caption="Configured academic terms"
         />
       </div>
+
+      {/* Create / Edit Academic Term Dialog */}
+      <Dialog
+        isOpen={isTermDialogOpen}
+        onClose={() => {
+          setIsTermDialogOpen(false);
+          setEditingTerm(null);
+        }}
+        title={editingTerm ? `Edit Academic Term (${editingTerm.code})` : 'Add Academic Term'}
+      >
+        <form onSubmit={handleSaveTerm} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          <Input
+            label="Term Code"
+            placeholder="e.g. 2027-SPRING"
+            value={termCode}
+            onChange={(e) => setTermCode(e.target.value)}
+            required
+          />
+          <Input
+            label="Term Name"
+            placeholder="e.g. Spring 2027"
+            value={termName}
+            onChange={(e) => setTermName(e.target.value)}
+            required
+          />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+            <label style={{ fontSize: '0.85rem', fontWeight: 600, color: '#334155' }}>
+              Season
+              <select
+                value={termSeason}
+                onChange={(e) => setTermSeason(e.target.value as 'FALL' | 'SPRING' | 'SUMMER' | 'WINTER')}
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              >
+                <option value="FALL">Fall</option>
+                <option value="SPRING">Spring</option>
+                <option value="SUMMER">Summer</option>
+                <option value="WINTER">Winter</option>
+              </select>
+            </label>
+            <Input
+              label="Year"
+              type="number"
+              value={String(termYear)}
+              onChange={(e) => setTermYear(Number(e.target.value))}
+              required
+            />
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+            <Input
+              label="Start Date"
+              type="date"
+              value={termStartDate}
+              onChange={(e) => setTermStartDate(e.target.value)}
+              required
+            />
+            <Input
+              label="End Date"
+              type="date"
+              value={termEndDate}
+              onChange={(e) => setTermEndDate(e.target.value)}
+              required
+            />
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem', color: '#334155' }}>
+            <input
+              type="checkbox"
+              checked={termActive}
+              onChange={(e) => setTermActive(e.target.checked)}
+            />
+            Active Academic Term
+          </label>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setIsTermDialogOpen(false);
+                setEditingTerm(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" isLoading={isSubmittingTerm}>
+              {editingTerm ? 'Save Term' : 'Create Term'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Toast stack for Admin/Moderator operations */}
+      {toasts.length > 0 && (
+        <div style={{ position: 'fixed', bottom: '1rem', right: '1rem', zIndex: 1100, display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          {toasts.map((t, idx) => (
+            <Toast
+              key={(t as { id?: string }).id || idx}
+              {...t}
+              onClose={() => removeToast((t as { id?: string }).id || '')}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 };

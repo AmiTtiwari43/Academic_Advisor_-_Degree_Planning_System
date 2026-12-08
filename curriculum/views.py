@@ -2,6 +2,7 @@ import uuid
 
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import ProtectedError
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
@@ -10,7 +11,12 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.models import InstitutionMembership, Role
-from accounts.permissions import can_manage_curriculum, get_user_roles_for_institution
+from accounts.permissions import (
+    MENTOR_ROLES,
+    MODERATOR_ROLES,
+    can_manage_curriculum,
+    get_user_roles_for_institution,
+)
 from curriculum.models import (
     Course,
     CourseOffering,
@@ -86,6 +92,8 @@ class BaseTenantViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
+        if self.request.user.is_superuser:
+            return self.queryset
         user_insts = get_user_institutions(self.request.user)
         return self.queryset.filter(institution_id__in=user_insts)
 
@@ -116,7 +124,12 @@ class ProgrammeViewSet(BaseTenantViewSet):
 
     def perform_destroy(self, instance):
         self.check_mutation_permission(instance)
-        instance.delete()
+        try:
+            instance.delete()
+        except ProtectedError as exc:
+            raise DRFValidationError(
+                "Cannot delete programme because it is referenced by existing student records or curricula."
+            ) from exc
 
     @action(detail=True, methods=["get", "post"])
     def versions(self, request, pk=None):
@@ -497,7 +510,12 @@ class CourseViewSet(BaseTenantViewSet):
 
     def perform_destroy(self, instance):
         self.check_mutation_permission(instance)
-        instance.delete()
+        try:
+            instance.delete()
+        except ProtectedError as exc:
+            raise DRFValidationError(
+                "Cannot delete course because it is referenced by existing transcripts, degree plans, or curricula."
+            ) from exc
 
 
 class CreditCategoryViewSet(BaseTenantViewSet):
@@ -654,12 +672,14 @@ class StudentCurriculumAssignmentViewSet(BaseTenantViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
+        if self.request.user.is_superuser:
+            return qs
         # Students can only view their own assignments
         user_roles = get_user_roles_for_institution(
             self.request.user, get_target_institution(self.request)
         )
         if Role.STUDENT in user_roles and not any(
-            r in user_roles for r in [Role.COORDINATOR, Role.ADVISOR, Role.HOD, Role.ADMIN]
+            r in user_roles for r in MODERATOR_ROLES + MENTOR_ROLES
         ):
             return qs.filter(student=self.request.user)
         return qs
@@ -668,10 +688,13 @@ class StudentCurriculumAssignmentViewSet(BaseTenantViewSet):
         student_id = request.data.get("student")
         version_id = request.data.get("curriculum_version")
 
-        user_insts = get_user_institutions(request.user)
-        version = CurriculumVersion.objects.filter(
-            id=version_id, institution_id__in=user_insts
-        ).first()
+        if request.user.is_superuser:
+            version = CurriculumVersion.objects.filter(id=version_id).first()
+        else:
+            user_insts = get_user_institutions(request.user)
+            version = CurriculumVersion.objects.filter(
+                id=version_id, institution_id__in=user_insts
+            ).first()
         if not version:
             return Response(
                 {"detail": "Curriculum version not found."},
@@ -685,9 +708,11 @@ class StudentCurriculumAssignmentViewSet(BaseTenantViewSet):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        # Coordinator or Advisor permission required to assign
+        # Moderator, Coordinator, HOD, Admin, or Advisor permission required to assign
         roles = get_user_roles_for_institution(request.user, version.institution)
-        if not any(r in roles for r in [Role.COORDINATOR, Role.ADVISOR, Role.HOD, Role.ADMIN]):
+        if not request.user.is_superuser and not any(
+            r in roles for r in MODERATOR_ROLES + MENTOR_ROLES
+        ):
             return Response(
                 {"detail": "Permission denied to assign students to curriculum."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -708,6 +733,14 @@ class StudentCurriculumAssignmentViewSet(BaseTenantViewSet):
                 {"detail": str(exc.message if hasattr(exc, "message") else exc)},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+    def perform_update(self, serializer):
+        self.check_mutation_permission(serializer.instance)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self.check_mutation_permission(instance)
+        instance.delete()
 
 
 class RuleTestHarnessView(APIView):

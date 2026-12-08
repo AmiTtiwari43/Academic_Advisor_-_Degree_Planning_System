@@ -4,15 +4,21 @@ import {
   CurriculumVersionDetail,
   Programme,
   Course,
+  RequirementGroup,
+  PrerequisiteRule,
   ValidationReport,
 } from '../api/curriculum';
-import { RuleBuilderModal } from '../components/curriculum/RuleBuilderModal';
+import { useAuth } from '../context/AuthContext';
+import { RuleBuilderModal, EditablePrerequisiteRule } from '../components/curriculum/RuleBuilderModal';
 import { PublishPreviewModal } from '../components/curriculum/PublishPreviewModal';
 import { VersionDiffModal } from '../components/curriculum/VersionDiffModal';
 import { SectionSearchBar } from '../components/Search';
 import styles from './CurriculumWorkspacePage.module.css';
 
 export const CurriculumWorkspacePage: React.FC = () => {
+  const { user, isModerator } = useAuth();
+  const canEditAndDelete = user ? Boolean(isModerator) : true;
+
   const [programmes, setProgrammes] = useState<Programme[]>([]);
   const [selectedProgrammeId, setSelectedProgrammeId] = useState<string>('');
   const [selectedVersionId, setSelectedVersionId] = useState<string>('');
@@ -27,8 +33,34 @@ export const CurriculumWorkspacePage: React.FC = () => {
 
   // Modals state
   const [isRuleModalOpen, setIsRuleModalOpen] = useState<boolean>(false);
+  const [editingRule, setEditingRule] = useState<EditablePrerequisiteRule | null>(null);
   const [isPublishModalOpen, setIsPublishModalOpen] = useState<boolean>(false);
   const [isDiffModalOpen, setIsDiffModalOpen] = useState<boolean>(false);
+
+  // Edit Draft Version Modal
+  const [isVersionModalOpen, setIsVersionModalOpen] = useState<boolean>(false);
+  const [versionAcademicYear, setVersionAcademicYear] = useState<string>('');
+  const [versionCreditsReq, setVersionCreditsReq] = useState<number>(120);
+  const [versionMinCgpa, setVersionMinCgpa] = useState<number>(5.0);
+  const [versionChangeSummary, setVersionChangeSummary] = useState<string>('');
+
+  // Requirement Group Modal
+  const [isGroupModalOpen, setIsGroupModalOpen] = useState<boolean>(false);
+  const [editingGroup, setEditingGroup] = useState<RequirementGroup | null>(null);
+  const [groupName, setGroupName] = useState<string>('');
+  const [groupType, setGroupType] = useState<'MANDATORY' | 'ELECTIVE' | 'CREDIT_CATEGORY'>('MANDATORY');
+  const [groupMinCredits, setGroupMinCredits] = useState<number>(0);
+  const [groupMinCourses, setGroupMinCourses] = useState<number>(0);
+  const [groupCoursePick, setGroupCoursePick] = useState<Record<string, string>>({});
+
+  // Course Modal
+  const [isCourseModalOpen, setIsCourseModalOpen] = useState<boolean>(false);
+  const [editingCourse, setEditingCourse] = useState<Course | null>(null);
+  const [courseCodeInput, setCourseCodeInput] = useState<string>('');
+  const [courseTitleInput, setCourseTitleInput] = useState<string>('');
+  const [courseCreditsInput, setCourseCreditsInput] = useState<number>(3);
+  const [courseDescInput, setCourseDescInput] = useState<string>('');
+  const [courseActiveInput, setCourseActiveInput] = useState<boolean>(true);
 
   // Search filters
   const [courseSearch, setCourseSearch] = useState<string>('');
@@ -168,8 +200,30 @@ export const CurriculumWorkspacePage: React.FC = () => {
     }
   };
 
-  const handleSaveRule = async (ruleJson: Record<string, unknown>, description: string) => {
+  const handleSaveRule = async (
+    ruleJson: Record<string, unknown>,
+    description: string,
+    ruleId?: string
+  ) => {
     if (!selectedVersionId) return;
+    if (ruleId) {
+      try {
+        await curriculumApi.updatePrerequisiteRule(ruleId, {
+          rule_json: ruleJson,
+          description,
+        });
+        setFeedbackMsg({ type: 'success', text: 'Prerequisite rule updated successfully.' });
+        setEditingRule(null);
+        loadVersionDetail(selectedVersionId);
+      } catch (err: unknown) {
+        setFeedbackMsg({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Failed to update prerequisite rule',
+        });
+      }
+      return;
+    }
+
     // Find course from rule or default
     const targetCourse = (ruleJson.course_code as string) || (allCourses[0]?.code ?? 'CS-101');
     const courseObj = allCourses.find((c) => c.code === targetCourse);
@@ -191,6 +245,235 @@ export const CurriculumWorkspacePage: React.FC = () => {
       setFeedbackMsg({
         type: 'error',
         text: err instanceof Error ? err.message : 'Failed to save prerequisite rule',
+      });
+    }
+  };
+
+  const handleDeleteRule = async (rule: PrerequisiteRule) => {
+    if (!selectedVersionId) return;
+    try {
+      await curriculumApi.deletePrerequisiteRule(rule.id);
+      setFeedbackMsg({
+        type: 'success',
+        text: `Prerequisite rule for ${rule.course_code} deleted.`,
+      });
+      loadVersionDetail(selectedVersionId);
+    } catch (err: unknown) {
+      setFeedbackMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to delete prerequisite rule',
+      });
+    }
+  };
+
+  const openEditVersionModal = () => {
+    if (!versionDetail) return;
+    setVersionAcademicYear(versionDetail.academic_year);
+    setVersionCreditsReq(Number(versionDetail.total_credits_required));
+    setVersionMinCgpa(Number(versionDetail.min_cgpa_required));
+    setVersionChangeSummary(versionDetail.change_summary || '');
+    setIsVersionModalOpen(true);
+  };
+
+  const handleSaveVersionEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!versionDetail) return;
+    try {
+      await curriculumApi.updateCurriculumVersion(versionDetail.id, {
+        academic_year: versionAcademicYear.trim(),
+        total_credits_required: Number(versionCreditsReq),
+        min_cgpa_required: Number(versionMinCgpa),
+        change_summary: versionChangeSummary.trim(),
+      });
+      setIsVersionModalOpen(false);
+      setFeedbackMsg({ type: 'success', text: `Draft version v${versionDetail.version_number} updated.` });
+      await loadData();
+      await loadVersionDetail(versionDetail.id);
+    } catch (err: unknown) {
+      setFeedbackMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to update draft curriculum version',
+      });
+    }
+  };
+
+  const handleDeleteDraftVersion = async () => {
+    if (!versionDetail || !versionDetail.is_editable) return;
+    try {
+      await curriculumApi.deleteCurriculumVersion(versionDetail.id);
+      setFeedbackMsg({
+        type: 'success',
+        text: `Draft version v${versionDetail.version_number} deleted.`,
+      });
+      setSelectedVersionId('');
+      setVersionDetail(null);
+      await loadData();
+    } catch (err: unknown) {
+      setFeedbackMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to delete draft version',
+      });
+    }
+  };
+
+  const openCreateGroupModal = () => {
+    setEditingGroup(null);
+    setGroupName('');
+    setGroupType('MANDATORY');
+    setGroupMinCredits(12);
+    setGroupMinCourses(0);
+    setIsGroupModalOpen(true);
+  };
+
+  const openEditGroupModal = (group: RequirementGroup) => {
+    setEditingGroup(group);
+    setGroupName(group.name);
+    setGroupType(group.group_type);
+    setGroupMinCredits(Number(group.min_credits));
+    setGroupMinCourses(Number(group.min_courses));
+    setIsGroupModalOpen(true);
+  };
+
+  const handleSaveGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedVersionId || !groupName.trim()) return;
+    try {
+      if (editingGroup) {
+        await curriculumApi.updateRequirementGroup(editingGroup.id, {
+          name: groupName.trim(),
+          group_type: groupType,
+          min_credits: Number(groupMinCredits),
+          min_courses: Number(groupMinCourses),
+        });
+        setFeedbackMsg({ type: 'success', text: `Requirement group "${groupName.trim()}" updated.` });
+      } else {
+        await curriculumApi.createRequirementGroup({
+          curriculum_version: selectedVersionId,
+          name: groupName.trim(),
+          group_type: groupType,
+          min_credits: Number(groupMinCredits),
+          min_courses: Number(groupMinCourses),
+        });
+        setFeedbackMsg({ type: 'success', text: `Requirement group "${groupName.trim()}" created.` });
+      }
+      setIsGroupModalOpen(false);
+      setEditingGroup(null);
+      await loadVersionDetail(selectedVersionId);
+    } catch (err: unknown) {
+      setFeedbackMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to save requirement group',
+      });
+    }
+  };
+
+  const handleDeleteGroup = async (group: RequirementGroup) => {
+    if (!selectedVersionId) return;
+    try {
+      await curriculumApi.deleteRequirementGroup(group.id);
+      setFeedbackMsg({ type: 'success', text: `Requirement group "${group.name}" deleted.` });
+      await loadVersionDetail(selectedVersionId);
+    } catch (err: unknown) {
+      setFeedbackMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to delete requirement group',
+      });
+    }
+  };
+
+  const handleAddCourseToGroup = async (groupId: string) => {
+    const courseId = groupCoursePick[groupId];
+    if (!courseId || !selectedVersionId) return;
+    try {
+      await curriculumApi.addCourseToGroup(groupId, courseId, true);
+      setFeedbackMsg({ type: 'success', text: 'Course added to requirement group.' });
+      await loadVersionDetail(selectedVersionId);
+    } catch (err: unknown) {
+      setFeedbackMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to add course to group',
+      });
+    }
+  };
+
+  const handleRemoveCourseFromGroup = async (groupId: string, courseId: string) => {
+    if (!selectedVersionId) return;
+    try {
+      await curriculumApi.removeCourseFromGroup(groupId, courseId);
+      setFeedbackMsg({ type: 'success', text: 'Course removed from requirement group.' });
+      await loadVersionDetail(selectedVersionId);
+    } catch (err: unknown) {
+      setFeedbackMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to remove course from group',
+      });
+    }
+  };
+
+  const openCreateCourseModal = () => {
+    setEditingCourse(null);
+    setCourseCodeInput('');
+    setCourseTitleInput('');
+    setCourseCreditsInput(3);
+    setCourseDescInput('');
+    setCourseActiveInput(true);
+    setIsCourseModalOpen(true);
+  };
+
+  const openEditCourseModal = (course: Course) => {
+    setEditingCourse(course);
+    setCourseCodeInput(course.code);
+    setCourseTitleInput(course.title);
+    setCourseCreditsInput(Number(course.credits));
+    setCourseDescInput(course.description || '');
+    setCourseActiveInput(course.is_active);
+    setIsCourseModalOpen(true);
+  };
+
+  const handleSaveCourse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!courseCodeInput.trim() || !courseTitleInput.trim()) return;
+    try {
+      const payload = {
+        code: courseCodeInput.trim().toUpperCase(),
+        title: courseTitleInput.trim(),
+        credits: Number(courseCreditsInput),
+        description: courseDescInput.trim(),
+        is_active: courseActiveInput,
+      };
+      if (editingCourse) {
+        await curriculumApi.updateCourse(editingCourse.id, payload);
+        setFeedbackMsg({ type: 'success', text: `Course ${payload.code} updated.` });
+      } else {
+        await curriculumApi.createCourse(payload);
+        setFeedbackMsg({ type: 'success', text: `Course ${payload.code} created.` });
+      }
+      setIsCourseModalOpen(false);
+      setEditingCourse(null);
+      await loadData();
+      if (selectedVersionId) {
+        await loadVersionDetail(selectedVersionId);
+      }
+    } catch (err: unknown) {
+      setFeedbackMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to save course',
+      });
+    }
+  };
+
+  const handleDeleteCourse = async (course: Course) => {
+    try {
+      await curriculumApi.deleteCourse(course.id);
+      setFeedbackMsg({ type: 'success', text: `Course ${course.code} deleted.` });
+      await loadData();
+      if (selectedVersionId) {
+        await loadVersionDetail(selectedVersionId);
+      }
+    } catch (err: unknown) {
+      setFeedbackMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to delete course',
       });
     }
   };
@@ -412,22 +695,54 @@ export const CurriculumWorkspacePage: React.FC = () => {
               Validate Rules
             </button>
 
-            {versionDetail.is_editable && (
-              <button
-                onClick={() => setIsPublishModalOpen(true)}
-                style={{
-                  padding: '0.5rem 0.9rem',
-                  backgroundColor: '#166534',
-                  border: 'none',
-                  borderRadius: '6px',
-                  fontSize: '0.85rem',
-                  fontWeight: 600,
-                  color: '#FFFFFF',
-                  cursor: 'pointer',
-                }}
-              >
-                Publish Version
-              </button>
+            {versionDetail.is_editable && canEditAndDelete && (
+              <>
+                <button
+                  onClick={openEditVersionModal}
+                  style={{
+                    padding: '0.5rem 0.9rem',
+                    backgroundColor: '#F8FAFC',
+                    border: '1px solid #CBD5E1',
+                    borderRadius: '6px',
+                    fontSize: '0.85rem',
+                    fontWeight: 600,
+                    color: '#334155',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Edit Draft
+                </button>
+                <button
+                  onClick={handleDeleteDraftVersion}
+                  style={{
+                    padding: '0.5rem 0.9rem',
+                    backgroundColor: '#FEF2F2',
+                    border: '1px solid #FCA5A5',
+                    borderRadius: '6px',
+                    fontSize: '0.85rem',
+                    fontWeight: 600,
+                    color: '#B91C1C',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Delete Draft
+                </button>
+                <button
+                  onClick={() => setIsPublishModalOpen(true)}
+                  style={{
+                    padding: '0.5rem 0.9rem',
+                    backgroundColor: '#166534',
+                    border: 'none',
+                    borderRadius: '6px',
+                    fontSize: '0.85rem',
+                    fontWeight: 600,
+                    color: '#FFFFFF',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Publish Version
+                </button>
+              </>
             )}
 
             <button
@@ -524,13 +839,32 @@ export const CurriculumWorkspacePage: React.FC = () => {
       {/* Tab 1: Requirement Groups Tree */}
       {activeTab === 'groups' && versionDetail && (
         <div style={{ backgroundColor: '#FFFFFF', borderRadius: '8px', border: '1px solid #E2E8F0', padding: '1.5rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', gap: '0.75rem', flexWrap: 'wrap' }}>
             <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#0F172A', fontWeight: 600 }}>
               Curriculum Requirement Structure
             </h3>
-            <span style={{ fontSize: '0.85rem', color: '#64748B' }}>
-              Total Required: <strong>{versionDetail.total_credits_required} Credits</strong> | Min CGPA: <strong>{versionDetail.min_cgpa_required} (10.0 Scale)</strong>
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '0.85rem', color: '#64748B' }}>
+                Total Required: <strong>{versionDetail.total_credits_required} Credits</strong> | Min CGPA: <strong>{versionDetail.min_cgpa_required} (10.0 Scale)</strong>
+              </span>
+              {versionDetail.is_editable && canEditAndDelete && (
+                <button
+                  onClick={openCreateGroupModal}
+                  style={{
+                    padding: '0.45rem 0.85rem',
+                    backgroundColor: '#2563EB',
+                    color: '#FFFFFF',
+                    border: 'none',
+                    borderRadius: '6px',
+                    fontSize: '0.82rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  + Add Group
+                </button>
+              )}
+            </div>
           </div>
 
           <div style={{ marginBottom: '1.25rem' }}>
@@ -558,7 +892,7 @@ export const CurriculumWorkspacePage: React.FC = () => {
                     backgroundColor: '#F8FAFC',
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem', gap: '0.75rem', flexWrap: 'wrap' }}>
                     <div>
                       <h4 style={{ margin: 0, fontSize: '1rem', fontWeight: 600, color: '#1E293B' }}>
                         {group.name}
@@ -567,6 +901,78 @@ export const CurriculumWorkspacePage: React.FC = () => {
                         Type: <span style={{ fontWeight: 600 }}>{group.group_type}</span> | Minimum Required: <span style={{ fontWeight: 600 }}>{group.min_credits} cr</span>
                       </span>
                     </div>
+                    {versionDetail.is_editable && canEditAndDelete && (
+                      <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <select
+                          aria-label={`Select course to add to ${group.name}`}
+                          value={groupCoursePick[group.id] || ''}
+                          onChange={(e) =>
+                            setGroupCoursePick((prev) => ({ ...prev, [group.id]: e.target.value }))
+                          }
+                          style={{
+                            padding: '0.3rem 0.5rem',
+                            border: '1px solid #CBD5E1',
+                            borderRadius: '4px',
+                            fontSize: '0.78rem',
+                          }}
+                        >
+                          <option value="">Select course...</option>
+                          {allCourses.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.code} - {c.title}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          onClick={() => handleAddCourseToGroup(group.id)}
+                          disabled={!groupCoursePick[group.id]}
+                          style={{
+                            padding: '0.32rem 0.6rem',
+                            backgroundColor: '#EFF6FF',
+                            border: '1px solid #BFDBFE',
+                            borderRadius: '4px',
+                            fontSize: '0.75rem',
+                            fontWeight: 600,
+                            color: '#1D4ED8',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          + Add Course
+                        </button>
+                        <button
+                          onClick={() => openEditGroupModal(group)}
+                          aria-label={`Edit group ${group.name}`}
+                          style={{
+                            padding: '0.32rem 0.6rem',
+                            backgroundColor: '#FFFFFF',
+                            border: '1px solid #CBD5E1',
+                            borderRadius: '4px',
+                            fontSize: '0.75rem',
+                            fontWeight: 600,
+                            color: '#334155',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          onClick={() => handleDeleteGroup(group)}
+                          aria-label={`Delete group ${group.name}`}
+                          style={{
+                            padding: '0.32rem 0.6rem',
+                            backgroundColor: '#FEF2F2',
+                            border: '1px solid #FCA5A5',
+                            borderRadius: '4px',
+                            fontSize: '0.75rem',
+                            fontWeight: 600,
+                            color: '#B91C1C',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Group Courses Table */}
@@ -577,12 +983,15 @@ export const CurriculumWorkspacePage: React.FC = () => {
                         <th style={{ padding: '0.5rem 0.75rem', color: '#475569' }}>Course Title</th>
                         <th style={{ padding: '0.5rem 0.75rem', color: '#475569' }}>Credits</th>
                         <th style={{ padding: '0.5rem 0.75rem', color: '#475569' }}>Requirement Type</th>
+                        {versionDetail.is_editable && canEditAndDelete && (
+                          <th style={{ padding: '0.5rem 0.75rem', color: '#475569', textAlign: 'right' }}>Actions</th>
+                        )}
                       </tr>
                     </thead>
                     <tbody>
                       {group.group_courses.length === 0 ? (
                         <tr>
-                          <td colSpan={4} style={{ padding: '1rem', textAlign: 'center', color: '#94A3B8' }}>
+                          <td colSpan={versionDetail.is_editable && canEditAndDelete ? 5 : 4} style={{ padding: '1rem', textAlign: 'center', color: '#94A3B8' }}>
                             No courses currently assigned to this requirement group.
                           </td>
                         </tr>
@@ -597,6 +1006,26 @@ export const CurriculumWorkspacePage: React.FC = () => {
                                 {gc.is_mandatory ? 'Mandatory' : 'Elective'}
                               </span>
                             </td>
+                            {versionDetail.is_editable && canEditAndDelete && (
+                              <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>
+                                <button
+                                  onClick={() => handleRemoveCourseFromGroup(group.id, gc.course)}
+                                  aria-label={`Remove ${gc.course_code} from ${group.name}`}
+                                  style={{
+                                    padding: '0.25rem 0.55rem',
+                                    backgroundColor: '#FEF2F2',
+                                    border: '1px solid #FCA5A5',
+                                    borderRadius: '4px',
+                                    fontSize: '0.75rem',
+                                    fontWeight: 600,
+                                    color: '#B91C1C',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  Remove
+                                </button>
+                              </td>
+                            )}
                           </tr>
                         ))
                       )}
@@ -616,13 +1045,32 @@ export const CurriculumWorkspacePage: React.FC = () => {
             <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#0F172A', fontWeight: 600 }}>
               Institution Course Catalogue
             </h3>
-            <div style={{ flex: 1, maxWidth: '380px' }}>
-              <SectionSearchBar
-                value={courseSearch}
-                onChange={setCourseSearch}
-                placeholder="Search by code or title..."
-                badgeCount={filteredCourses.length}
-              />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flex: 1, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <div style={{ flex: 1, maxWidth: '380px' }}>
+                <SectionSearchBar
+                  value={courseSearch}
+                  onChange={setCourseSearch}
+                  placeholder="Search by code or title..."
+                  badgeCount={filteredCourses.length}
+                />
+              </div>
+              {canEditAndDelete && (
+                <button
+                  onClick={openCreateCourseModal}
+                  style={{
+                    padding: '0.5rem 0.9rem',
+                    backgroundColor: '#2563EB',
+                    color: '#FFFFFF',
+                    border: 'none',
+                    borderRadius: '6px',
+                    fontSize: '0.82rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  + Add Course
+                </button>
+              )}
             </div>
           </div>
 
@@ -634,6 +1082,9 @@ export const CurriculumWorkspacePage: React.FC = () => {
                 <th style={{ padding: '0.6rem 0.75rem', color: '#475569' }}>Credits</th>
                 <th style={{ padding: '0.6rem 0.75rem', color: '#475569' }}>Default Category</th>
                 <th style={{ padding: '0.6rem 0.75rem', color: '#475569' }}>Status</th>
+                {canEditAndDelete && (
+                  <th style={{ padding: '0.6rem 0.75rem', color: '#475569', textAlign: 'right' }}>Actions</th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -648,6 +1099,44 @@ export const CurriculumWorkspacePage: React.FC = () => {
                       {c.is_active ? 'Active' : 'Inactive'}
                     </span>
                   </td>
+                  {canEditAndDelete && (
+                    <td style={{ padding: '0.6rem 0.75rem', textAlign: 'right' }}>
+                      <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
+                        <button
+                          onClick={() => openEditCourseModal(c)}
+                          aria-label={`Edit course ${c.code}`}
+                          style={{
+                            padding: '0.3rem 0.6rem',
+                            backgroundColor: '#F8FAFC',
+                            border: '1px solid #CBD5E1',
+                            borderRadius: '4px',
+                            fontSize: '0.75rem',
+                            fontWeight: 600,
+                            color: '#334155',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          onClick={() => handleDeleteCourse(c)}
+                          aria-label={`Delete course ${c.code}`}
+                          style={{
+                            padding: '0.3rem 0.6rem',
+                            backgroundColor: '#FEF2F2',
+                            border: '1px solid #FCA5A5',
+                            borderRadius: '4px',
+                            fontSize: '0.75rem',
+                            fontWeight: 600,
+                            color: '#B91C1C',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -667,9 +1156,12 @@ export const CurriculumWorkspacePage: React.FC = () => {
                 All rules adhere to Grammar v1 and are evaluated with Kleene 3-valued logic.
               </p>
             </div>
-            {versionDetail.is_editable && (
+            {versionDetail.is_editable && canEditAndDelete && (
               <button
-                onClick={() => setIsRuleModalOpen(true)}
+                onClick={() => {
+                  setEditingRule(null);
+                  setIsRuleModalOpen(true);
+                }}
                 style={{
                   padding: '0.55rem 1rem',
                   backgroundColor: '#2563EB',
@@ -739,21 +1231,70 @@ export const CurriculumWorkspacePage: React.FC = () => {
                       {r.description || 'Prerequisite rule'}
                     </td>
                     <td style={{ padding: '0.6rem 0.75rem' }}>
-                      <button
-                        onClick={() => setIsRuleModalOpen(true)}
-                        style={{
-                          padding: '0.35rem 0.65rem',
-                          backgroundColor: '#F8FAFC',
-                          border: '1px solid #CBD5E1',
-                          borderRadius: '4px',
-                          fontSize: '0.75rem',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                          color: '#2563EB',
-                        }}
-                      >
-                        Simulate in Harness
-                      </button>
+                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        <button
+                          onClick={() => {
+                            setEditingRule(null);
+                            setIsRuleModalOpen(true);
+                          }}
+                          style={{
+                            padding: '0.35rem 0.65rem',
+                            backgroundColor: '#F8FAFC',
+                            border: '1px solid #CBD5E1',
+                            borderRadius: '4px',
+                            fontSize: '0.75rem',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            color: '#2563EB',
+                          }}
+                        >
+                          Simulate in Harness
+                        </button>
+                        {versionDetail.is_editable && canEditAndDelete && (
+                          <>
+                            <button
+                              onClick={() => {
+                                setEditingRule({
+                                  id: r.id,
+                                  course_code: r.course_code,
+                                  rule_json: r.rule_json,
+                                  description: r.description,
+                                });
+                                setIsRuleModalOpen(true);
+                              }}
+                              aria-label={`Edit rule for ${r.course_code}`}
+                              style={{
+                                padding: '0.35rem 0.65rem',
+                                backgroundColor: '#FFFFFF',
+                                border: '1px solid #CBD5E1',
+                                borderRadius: '4px',
+                                fontSize: '0.75rem',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                color: '#334155',
+                              }}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              onClick={() => handleDeleteRule(r)}
+                              aria-label={`Delete rule for ${r.course_code}`}
+                              style={{
+                                padding: '0.35rem 0.65rem',
+                                backgroundColor: '#FEF2F2',
+                                border: '1px solid #FCA5A5',
+                                borderRadius: '4px',
+                                fontSize: '0.75rem',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                color: '#B91C1C',
+                              }}
+                            >
+                              Delete
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -766,10 +1307,311 @@ export const CurriculumWorkspacePage: React.FC = () => {
       {/* Modals */}
       <RuleBuilderModal
         isOpen={isRuleModalOpen}
-        onClose={() => setIsRuleModalOpen(false)}
+        onClose={() => {
+          setIsRuleModalOpen(false);
+          setEditingRule(null);
+        }}
         onSaveRule={handleSaveRule}
         availableCourses={allCourses.map((c) => c.code)}
+        initialRule={editingRule}
       />
+
+      {/* Edit Draft Version Modal */}
+      {isVersionModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-version-title"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+            padding: '1rem',
+          }}
+        >
+          <form
+            onSubmit={handleSaveVersionEdit}
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '10px',
+              padding: '1.5rem',
+              width: '100%',
+              maxWidth: '460px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.85rem',
+            }}
+          >
+            <h3 id="edit-version-title" style={{ margin: 0, fontSize: '1.1rem', color: '#0F172A' }}>
+              Edit Draft Curriculum Version
+            </h3>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Academic Year
+              <input
+                type="text"
+                value={versionAcademicYear}
+                onChange={(e) => setVersionAcademicYear(e.target.value)}
+                required
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </label>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Total Credits Required
+              <input
+                type="number"
+                step="0.5"
+                value={versionCreditsReq}
+                onChange={(e) => setVersionCreditsReq(Number(e.target.value))}
+                required
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </label>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Min CGPA Required (10.0 Scale)
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                max="10"
+                value={versionMinCgpa}
+                onChange={(e) => setVersionMinCgpa(Number(e.target.value))}
+                required
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </label>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Change Summary
+              <input
+                type="text"
+                value={versionChangeSummary}
+                onChange={(e) => setVersionChangeSummary(e.target.value)}
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </label>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => setIsVersionModalOpen(false)}
+                style={{ padding: '0.45rem 0.9rem', background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: '6px', cursor: 'pointer' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                style={{ padding: '0.45rem 0.9rem', background: '#2563EB', color: '#FFFFFF', border: 'none', borderRadius: '6px', fontWeight: 600, cursor: 'pointer' }}
+              >
+                Save Version
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Create / Edit Requirement Group Modal */}
+      {isGroupModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="group-modal-title"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+            padding: '1rem',
+          }}
+        >
+          <form
+            onSubmit={handleSaveGroup}
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '10px',
+              padding: '1.5rem',
+              width: '100%',
+              maxWidth: '460px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.85rem',
+            }}
+          >
+            <h3 id="group-modal-title" style={{ margin: 0, fontSize: '1.1rem', color: '#0F172A' }}>
+              {editingGroup ? 'Edit Requirement Group' : 'Create Requirement Group'}
+            </h3>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Group Name
+              <input
+                type="text"
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+                required
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </label>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Group Type
+              <select
+                value={groupType}
+                onChange={(e) => setGroupType(e.target.value as 'MANDATORY' | 'ELECTIVE' | 'CREDIT_CATEGORY')}
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              >
+                <option value="MANDATORY">Mandatory Core</option>
+                <option value="ELECTIVE">Elective Group</option>
+                <option value="CREDIT_CATEGORY">Credit Category</option>
+              </select>
+            </label>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Minimum Credits
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                value={groupMinCredits}
+                onChange={(e) => setGroupMinCredits(Number(e.target.value))}
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </label>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Minimum Courses
+              <input
+                type="number"
+                min="0"
+                value={groupMinCourses}
+                onChange={(e) => setGroupMinCourses(Number(e.target.value))}
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </label>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsGroupModalOpen(false);
+                  setEditingGroup(null);
+                }}
+                style={{ padding: '0.45rem 0.9rem', background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: '6px', cursor: 'pointer' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                style={{ padding: '0.45rem 0.9rem', background: '#2563EB', color: '#FFFFFF', border: 'none', borderRadius: '6px', fontWeight: 600, cursor: 'pointer' }}
+              >
+                Save Group
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Create / Edit Course Modal */}
+      {isCourseModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="course-modal-title"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+            padding: '1rem',
+          }}
+        >
+          <form
+            onSubmit={handleSaveCourse}
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '10px',
+              padding: '1.5rem',
+              width: '100%',
+              maxWidth: '460px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.85rem',
+            }}
+          >
+            <h3 id="course-modal-title" style={{ margin: 0, fontSize: '1.1rem', color: '#0F172A' }}>
+              {editingCourse ? 'Edit Course' : 'Add Course to Catalogue'}
+            </h3>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Course Code
+              <input
+                type="text"
+                value={courseCodeInput}
+                onChange={(e) => setCourseCodeInput(e.target.value.toUpperCase())}
+                required
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </label>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Course Title
+              <input
+                type="text"
+                value={courseTitleInput}
+                onChange={(e) => setCourseTitleInput(e.target.value)}
+                required
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </label>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Credits
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                value={courseCreditsInput}
+                onChange={(e) => setCourseCreditsInput(Number(e.target.value))}
+                required
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </label>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Description
+              <input
+                type="text"
+                value={courseDescInput}
+                onChange={(e) => setCourseDescInput(e.target.value)}
+                style={{ width: '100%', marginTop: '0.25rem', padding: '0.5rem', border: '1px solid #CBD5E1', borderRadius: '6px' }}
+              />
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem', color: '#334155' }}>
+              <input
+                type="checkbox"
+                checked={courseActiveInput}
+                onChange={(e) => setCourseActiveInput(e.target.checked)}
+              />
+              Course is Active
+            </label>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCourseModalOpen(false);
+                  setEditingCourse(null);
+                }}
+                style={{ padding: '0.45rem 0.9rem', background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: '6px', cursor: 'pointer' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                style={{ padding: '0.45rem 0.9rem', background: '#2563EB', color: '#FFFFFF', border: 'none', borderRadius: '6px', fontWeight: 600, cursor: 'pointer' }}
+              >
+                Save Course
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       <PublishPreviewModal
         versionId={selectedVersionId}

@@ -195,6 +195,15 @@ export const academicRecordsApi = {
   getAcademicTerms: () =>
     apiClient.get<AcademicTerm[]>('/api/v1/terms/'),
 
+  createTerm: (data: Partial<AcademicTerm>) =>
+    apiClient.post<AcademicTerm>('/api/v1/terms/', data),
+
+  updateTerm: (id: string, data: Partial<AcademicTerm>) =>
+    apiClient.patch<AcademicTerm>(`/api/v1/terms/${id}/`, data),
+
+  deleteTerm: (id: string) =>
+    apiClient.delete(`/api/v1/terms/${id}/`),
+
   getTransferCredits: (recordId?: string) =>
     apiClient.get<TransferCredit[]>('/api/v1/transfer-credits/', recordId ? { params: { student_record: recordId } } : undefined),
 

@@ -128,11 +128,18 @@ vi.mock('../../api/curriculum', () => ({
     cloneVersion: vi.fn(),
     diffVersions: vi.fn(),
     createRequirementGroup: vi.fn(),
+    updateRequirementGroup: vi.fn(),
     deleteRequirementGroup: vi.fn(),
     addCourseToGroup: vi.fn(),
     removeCourseFromGroup: vi.fn(),
     createPrerequisiteRule: vi.fn(),
+    updatePrerequisiteRule: vi.fn(),
     deletePrerequisiteRule: vi.fn(),
+    createCourse: vi.fn(),
+    updateCourse: vi.fn(),
+    deleteCourse: vi.fn(),
+    updateCurriculumVersion: vi.fn(),
+    deleteCurriculumVersion: vi.fn(),
     testRuleHarness: vi.fn(),
   },
 }));
@@ -279,6 +286,72 @@ describe('CurriculumWorkspacePage', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /curriculum publication preview/i })).toBeInTheDocument();
       expect(screen.getByText(/strict immutability notice/i)).toBeInTheDocument();
+    });
+  });
+
+  it('supports editing and deleting draft versions, requirement groups, courses, and rules', async () => {
+    (curriculumApi.updateCurriculumVersion as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(mockVersionDetail);
+    (curriculumApi.deleteCurriculumVersion as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    (curriculumApi.updateRequirementGroup as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(mockVersionDetail.requirement_groups[0]);
+    (curriculumApi.deleteRequirementGroup as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    (curriculumApi.updateCourse as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(mockCourses[0]);
+    (curriculumApi.deleteCourse as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    (curriculumApi.deletePrerequisiteRule as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+
+    render(
+      <BrowserRouter>
+        <CurriculumWorkspacePage />
+      </BrowserRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Computer Science Core')).toBeInTheDocument();
+    });
+
+    // Edit & Delete group buttons present on draft
+    fireEvent.click(screen.getByRole('button', { name: /Edit group Computer Science Core/i }));
+    expect(screen.getByRole('heading', { name: /Edit Requirement Group/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Save Group/i }));
+    await waitFor(() => {
+      expect(curriculumApi.updateRequirementGroup).toHaveBeenCalledWith('group-1', {
+        name: 'Computer Science Core',
+        group_type: 'MANDATORY',
+        min_credits: 8,
+        min_courses: 2,
+      });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Delete group Computer Science Core/i }));
+    await waitFor(() => {
+      expect(curriculumApi.deleteRequirementGroup).toHaveBeenCalledWith('group-1');
+    });
+
+    // Courses tab edit & delete
+    fireEvent.click(screen.getByRole('button', { name: /course catalogue/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Edit course CS101/i }));
+    expect(screen.getByRole('heading', { name: /Edit Course/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Save Course/i }));
+    await waitFor(() => {
+      expect(curriculumApi.updateCourse).toHaveBeenCalledWith('course-1', expect.objectContaining({ code: 'CS101' }));
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Delete course CS101/i }));
+    await waitFor(() => {
+      expect(curriculumApi.deleteCourse).toHaveBeenCalledWith('course-1');
+    });
+
+    // Rules tab delete
+    fireEvent.click(screen.getByRole('button', { name: /prerequisite rules & test simulator/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Delete rule for CS201/i }));
+    await waitFor(() => {
+      expect(curriculumApi.deletePrerequisiteRule).toHaveBeenCalledWith('rule-1');
+    });
+
+    // Edit Draft version modal & Delete Draft
+    fireEvent.click(screen.getByRole('button', { name: /Edit Draft/i }));
+    expect(screen.getByRole('heading', { name: /Edit Draft Curriculum Version/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Save Version/i }));
+    await waitFor(() => {
+      expect(curriculumApi.updateCurriculumVersion).toHaveBeenCalledWith('ver-1', expect.objectContaining({ academic_year: '2026-2027' }));
     });
   });
 });

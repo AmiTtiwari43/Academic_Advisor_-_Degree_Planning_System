@@ -8,6 +8,7 @@ from __future__ import annotations
 import uuid
 
 from django.contrib.auth.models import User
+from django.db.models import ProtectedError
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
@@ -17,8 +18,13 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from academic_records.models import StudentRecord
-from accounts.models import InstitutionMembership, Role
-from accounts.permissions import can_manage_curriculum, can_view_student_record
+from accounts.models import InstitutionMembership
+from accounts.permissions import (
+    MENTOR_ROLES,
+    MODERATOR_ROLES,
+    can_manage_curriculum,
+    can_view_student_record,
+)
 from career_mapping.models import (
     CareerObjective,
     CareerSkillRequirement,
@@ -71,6 +77,8 @@ class BaseCareerTenantViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
+        if self.request.user.is_superuser:
+            return self.queryset
         user_insts = get_user_institutions(self.request.user)
         return self.queryset.filter(institution_id__in=user_insts)
 
@@ -93,7 +101,12 @@ class BaseCareerTenantViewSet(viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         self.check_manage_permission(instance.institution)
-        instance.delete()
+        try:
+            instance.delete()
+        except ProtectedError as exc:
+            raise DRFValidationError(
+                "Cannot delete record because it is referenced by existing career mappings or preferences."
+            ) from exc
 
 
 class SkillViewSet(BaseCareerTenantViewSet):
@@ -176,11 +189,11 @@ class StudentCareerPreferenceViewSet(viewsets.ModelViewSet):
         user_insts = get_user_institutions(user)
 
 
-        # Check if user has advising/coordinator roles in any tenant
+        # Check if user has advising/moderator/coordinator/admin roles in any tenant
         has_staff_role = InstitutionMembership.objects.filter(
             user=user,
             is_active=True,
-            role__in=[Role.ADVISOR, Role.COORDINATOR, Role.HOD, Role.ADMIN],
+            role__in=MODERATOR_ROLES + MENTOR_ROLES,
         ).exists()
 
         if has_staff_role or user.is_superuser:
@@ -216,6 +229,18 @@ class StudentCareerPreferenceViewSet(viewsets.ModelViewSet):
             institution=record.institution,
             student_record=record,
         )
+
+    def perform_update(self, serializer):
+        record = serializer.instance.student_record
+        if not can_view_student_record(self.request.user, record.student, record.institution):
+            raise PermissionDenied("You do not have permission to edit preferences for this student.")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        record = instance.student_record
+        if not can_view_student_record(self.request.user, record.student, record.institution):
+            raise PermissionDenied("You do not have permission to delete preferences for this student.")
+        instance.delete()
 
 
 class SkillGapAnalysisView(APIView):

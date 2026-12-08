@@ -11,7 +11,12 @@ from rest_framework.views import APIView
 
 from academic_records.models import StudentRecord
 from accounts.models import Role
-from accounts.permissions import can_view_student_record, get_user_roles_for_institution
+from accounts.permissions import (
+    MENTOR_ROLES,
+    MODERATOR_ROLES,
+    can_view_student_record,
+    get_user_roles_for_institution,
+)
 from advising.models import RiskAcknowledgment
 from advising.serializers import (
     InstitutionRiskSummarySerializer,
@@ -170,8 +175,10 @@ class InstitutionRiskSummaryView(APIView):
         institution = _get_active_institution(request)
         roles = get_user_roles_for_institution(request.user, institution)
 
-        if not any(r in roles for r in [Role.ADVISOR, Role.COORDINATOR, Role.HOD, Role.ADMIN]):
-            raise PermissionDenied("Access restricted to academic advisors, coordinators, and administrators.")
+        if not request.user.is_superuser and not any(
+            r in roles for r in MODERATOR_ROLES + MENTOR_ROLES
+        ):
+            raise PermissionDenied("Access restricted to academic advisors, moderators, coordinators, and administrators.")
 
         programme_code = request.query_params.get("programme")
         summary_data = get_institution_risk_summary(institution, programme_code=programme_code)
@@ -199,10 +206,10 @@ class RiskAcknowledgmentViewSet(viewsets.ModelViewSet):
             "advisor",
         )
 
-        if Role.ADMIN in roles or Role.COORDINATOR in roles or Role.HOD in roles:
+        if self.request.user.is_superuser or any(r in roles for r in MODERATOR_ROLES):
             return qs
 
-        if Role.ADVISOR in roles:
+        if any(r in roles for r in MENTOR_ROLES):
             return qs.filter(advisor=self.request.user)
 
         # Students can view acknowledgments on their own risk profile
@@ -214,10 +221,31 @@ class RiskAcknowledgmentViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer: RiskAcknowledgmentSerializer) -> None:
         institution = _get_active_institution(self.request)
         roles = get_user_roles_for_institution(self.request.user, institution)
-        if not any(r in roles for r in [Role.ADVISOR, Role.COORDINATOR, Role.HOD, Role.ADMIN]):
-            raise PermissionDenied("Only advisors and coordinators can acknowledge or add notes to risks.")
+        if not self.request.user.is_superuser and not any(
+            r in roles for r in MODERATOR_ROLES + MENTOR_ROLES
+        ):
+            raise PermissionDenied("Only advisors, moderators, and coordinators can acknowledge or add notes to risks.")
 
         serializer.save(
             institution=institution,
             advisor=self.request.user,
         )
+
+    def _check_acknowledgment_mutation_permission(self, instance: RiskAcknowledgment) -> None:
+        user = self.request.user
+        if user.is_superuser:
+            return
+        roles = get_user_roles_for_institution(user, instance.institution)
+        if any(r in roles for r in MODERATOR_ROLES):
+            return
+        if any(r in roles for r in MENTOR_ROLES) and instance.advisor_id == user.id:
+            return
+        raise PermissionDenied("Only administrators, moderators, or the authoring advisor can modify risk acknowledgments.")
+
+    def perform_update(self, serializer: RiskAcknowledgmentSerializer) -> None:
+        self._check_acknowledgment_mutation_permission(serializer.instance)
+        serializer.save()
+
+    def perform_destroy(self, instance: RiskAcknowledgment) -> None:
+        self._check_acknowledgment_mutation_permission(instance)
+        instance.delete()

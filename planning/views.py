@@ -1,5 +1,6 @@
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import ProtectedError
 from drf_spectacular.utils import extend_schema
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
@@ -10,12 +11,18 @@ from rest_framework.response import Response
 
 from academic_records.models import AcademicTerm, StudentRecord
 from accounts.models import AdvisorAssignment, Role
-from accounts.permissions import can_view_student_record, get_user_roles_for_institution
+from accounts.permissions import (
+    MENTOR_ROLES,
+    MODERATOR_ROLES,
+    can_view_student_record,
+    get_user_roles_for_institution,
+)
 from curriculum.models import Course, CurriculumVersion
 from institutions.models import Institution
 from planning.models import (
     Plan,
     PlanVersion,
+    PlanVersionImmutabilityError,
 )
 from planning.optimizer.models import (
     CandidatePlan,
@@ -97,17 +104,26 @@ class PlanViewSet(viewsets.ModelViewSet):
             return Plan.objects.none()
 
         inst = self._get_user_institution()
-        roles = get_user_roles_for_institution(self.request.user, inst.id)
+        roles = get_user_roles_for_institution(self.request.user, inst)
 
         base_qs = Plan.objects.filter(institution=inst).select_related(
             "student_record__student", "curriculum_version__programme"
         )
 
-        if Role.STUDENT in roles:
-            return base_qs.filter(student_record__student=self.request.user)
+        student_record_id = self.request.query_params.get("student_record")
+        if student_record_id:
+            try:
+                student_record_pk = int(str(student_record_id))
+            except (TypeError, ValueError):
+                return Plan.objects.none()
+            base_qs = base_qs.filter(student_record_id=student_record_pk)
 
-        if Role.ADVISOR in roles and Role.COORDINATOR not in roles and Role.ADMIN not in roles:
-            # Advisor sees assigned advisee plans only
+        if self.request.user.is_superuser or any(r in roles for r in MODERATOR_ROLES):
+            # Coordinators, HODs, Moderators, and Admins see all plans within their institution
+            return base_qs
+
+        if any(r in roles for r in MENTOR_ROLES):
+            # Advisors/Mentors see assigned advisee plans only
             assigned_student_ids = AdvisorAssignment.objects.filter(
                 institution=inst,
                 advisor__user=self.request.user,
@@ -115,8 +131,10 @@ class PlanViewSet(viewsets.ModelViewSet):
             ).values_list("student__user_id", flat=True)
             return base_qs.filter(student_record__student_id__in=assigned_student_ids)
 
-        # Coordinators and Admins see all plans within their institution
-        return base_qs
+        if Role.STUDENT in roles:
+            return base_qs.filter(student_record__student=self.request.user)
+
+        return Plan.objects.none()
 
     def perform_create(self, serializer):
         inst = self._get_user_institution()
@@ -131,17 +149,26 @@ class PlanViewSet(viewsets.ModelViewSet):
             raise NotFound("Student record not found in your institution.")
 
         # Permissions check
-        if not can_view_student_record(self.request.user, student_record):
+        if not can_view_student_record(self.request.user, student_record.student, inst):
             raise PermissionDenied("You do not have permission to create a plan for this student.")
 
         name = self.request.data.get("name", "Primary Academic Plan")
         is_primary = self.request.data.get("is_primary", True)
+        curriculum_version = None
+        curriculum_version_id = self.request.data.get("curriculum_version")
+        if curriculum_version_id:
+            curriculum_version = CurriculumVersion.objects.filter(
+                id=curriculum_version_id, institution=inst
+            ).first()
+            if not curriculum_version:
+                raise NotFound("Curriculum version not found in your institution.")
 
         try:
             plan = create_plan(
                 student_record=student_record,
                 name=name,
                 is_primary=is_primary,
+                curriculum_version=curriculum_version,
             )
             serializer.instance = plan
         except PlanValidationError as exc:
@@ -169,6 +196,24 @@ class PlanViewSet(viewsets.ModelViewSet):
                 {"code": "CONCURRENCY_CONFLICT", "message": str(exc)},
                 status=status.HTTP_409_CONFLICT,
             )
+
+    def perform_destroy(self, instance):
+        if not can_view_student_record(
+            self.request.user, instance.student_record.student, instance.institution
+        ):
+            raise PermissionDenied("You do not have permission to delete this plan.")
+        if instance.versions.exists() or instance.override_events.exists():
+            raise DRFValidationError(
+                {
+                    "detail": "Plans with submitted version snapshots or override events are immutable and cannot be deleted."
+                }
+            )
+        try:
+            instance.delete()
+        except (PlanVersionImmutabilityError, ProtectedError) as exc:
+            raise DRFValidationError(
+                {"detail": str(exc.message if hasattr(exc, "message") else exc)}
+            ) from exc
 
     @action(detail=True, methods=["post"], url_path="simulate")
     def simulate(self, request, pk=None):
@@ -682,7 +727,7 @@ class WhatIfSimulationView(GenericAPIView):
         if not student_rec:
             raise NotFound("Student record not found.")
 
-        if not can_view_student_record(request.user, student_rec):
+        if not can_view_student_record(request.user, student_rec.student, inst):
             raise PermissionDenied("You do not have permission to view this student record.")
 
         target_curriculum = CurriculumVersion.objects.filter(

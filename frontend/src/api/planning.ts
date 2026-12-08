@@ -203,9 +203,14 @@ export const planningApi = {
 
   updatePlan: (
     id: string,
-    data: { name?: string; is_primary?: boolean; row_version: number }
+    data: { name?: string; is_primary?: boolean; row_version?: number; expected_row_version?: number }
   ): Promise<Plan> => {
-    return apiClient.patch<Plan>(`/api/v1/plans/${id}/`, data);
+    const payload: Record<string, unknown> = {
+      expected_row_version: data.expected_row_version ?? data.row_version,
+    };
+    if (data.name !== undefined) payload.name = data.name;
+    if (data.is_primary !== undefined) payload.is_primary = data.is_primary;
+    return apiClient.patch<Plan>(`/api/v1/plans/${id}/`, payload);
   },
 
   deletePlan: (id: string): Promise<void> => {
@@ -215,35 +220,64 @@ export const planningApi = {
   addCourseToPlan: (
     planId: string,
     data: {
-      course: string;
-      planned_term: string;
+      course?: string;
+      course_id?: string;
+      planned_term?: string;
+      planned_term_id?: string;
       term_index: number;
       position?: number;
+      expected_row_version?: number;
       notes?: string;
     }
   ): Promise<PlanItem> => {
-    return apiClient.post<PlanItem>(`/api/v1/plans/${planId}/add_course/`, data);
+    const payload: Record<string, unknown> = {
+      course_id: data.course_id ?? data.course,
+      planned_term_id: data.planned_term_id ?? data.planned_term,
+      term_index: data.term_index,
+    };
+    if (data.position !== undefined) payload.position = data.position;
+    if (data.expected_row_version !== undefined) {
+      payload.expected_row_version = data.expected_row_version;
+    }
+    if (data.notes !== undefined) payload.notes = data.notes;
+    return apiClient.post<PlanItem>(`/api/v1/plans/${planId}/add-course/`, payload);
   },
 
-  removeCourseFromPlan: (planId: string, itemId: string): Promise<{ status: string }> => {
-    return apiClient.post<{ status: string }>(`/api/v1/plans/${planId}/remove_course/`, {
-      item_id: itemId,
-    });
+  removeCourseFromPlan: (
+    planId: string,
+    itemId: string,
+    expectedRowVersion?: number
+  ): Promise<{ status: string }> => {
+    const payload: Record<string, unknown> = {
+      plan_item_id: itemId,
+    };
+    if (expectedRowVersion !== undefined) {
+      payload.expected_row_version = expectedRowVersion;
+    }
+    return apiClient.post<{ status: string }>(`/api/v1/plans/${planId}/remove-course/`, payload);
   },
 
   moveCourseInPlan: (
     planId: string,
     itemId: string,
     data: {
-      target_term: string;
+      target_term?: string;
+      target_term_id?: string;
       target_term_index: number;
       target_position?: number;
+      expected_row_version?: number;
     }
   ): Promise<PlanItem> => {
-    return apiClient.post<PlanItem>(`/api/v1/plans/${planId}/move_course/`, {
-      item_id: itemId,
-      ...data,
-    });
+    const payload: Record<string, unknown> = {
+      plan_item_id: itemId,
+      target_term_id: data.target_term_id ?? data.target_term,
+      target_term_index: data.target_term_index,
+    };
+    if (data.target_position !== undefined) payload.target_position = data.target_position;
+    if (data.expected_row_version !== undefined) {
+      payload.expected_row_version = data.expected_row_version;
+    }
+    return apiClient.post<PlanItem>(`/api/v1/plans/${planId}/move-course/`, payload);
   },
 
   simulatePlan: (planId: string): Promise<PlanSimulationReport> => {
@@ -262,7 +296,7 @@ export const planningApi = {
 
   comparePlanVersions: (planId: string, vA: number, vB: number): Promise<PlanDiffReport> => {
     return apiClient.get<PlanDiffReport>(`/api/v1/plans/${planId}/diff/`, {
-      params: { version_a: vA, version_b: vB },
+      params: { v1: vA, v2: vB },
     });
   },
 
@@ -271,6 +305,6 @@ export const planningApi = {
     target_curriculum_version_id: string;
     plan_id?: string;
   }): Promise<PlanSimulationReport> => {
-    return apiClient.post<PlanSimulationReport>('/api/v1/planning/what-if/', data);
+    return apiClient.post<PlanSimulationReport>('/api/v1/plans/what-if/', data);
   },
 };

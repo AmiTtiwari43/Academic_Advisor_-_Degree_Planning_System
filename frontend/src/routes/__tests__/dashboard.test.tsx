@@ -343,4 +343,89 @@ describe('DashboardPage Component', () => {
     expect(screen.getByText(/Curriculum Bottlenecks/i)).toBeInTheDocument();
     expect(screen.getByText(/MATH-151/i)).toBeInTheDocument();
   });
+
+  it('renders Moderator/Admin dashboard with academic term create, edit, and delete controls', async () => {
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    vi.spyOn(authContext, 'useAuth').mockReturnValue({
+      user: {
+        id: 'u-mod',
+        username: 'mod_user',
+        email: 'mod@msu.edu',
+        first_name: 'Mod',
+        last_name: 'Admin',
+        preferred_name: 'Mod Admin',
+        phone_number: '',
+        memberships: [],
+        is_staff: true,
+        is_superuser: false,
+      },
+      activeMembership: {
+        id: 'm-5',
+        institution_id: 'inst-1',
+        institution_name: 'Metropolitan State University',
+        institution_code: 'MSU',
+        role: 'MODERATOR',
+        is_active: true,
+      },
+      activeRole: 'MODERATOR',
+      unifiedRole: 'MODERATOR',
+      isModerator: true,
+      isAuthenticated: true,
+      isLoading: false,
+      login: vi.fn(),
+      logout: vi.fn(),
+      switchMembership: vi.fn(),
+      hasRole: vi.fn(),
+      refreshUser: vi.fn(),
+    });
+
+    const mockTerm = {
+      id: 'term-1',
+      institution: 'inst-1',
+      code: '2026-FALL',
+      name: 'Fall 2026',
+      season: 'FALL' as const,
+      year: 2026,
+      start_date: '2026-09-01',
+      end_date: '2026-12-15',
+      is_active: true,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+
+    vi.spyOn(academicRecordsApi, 'getTerms').mockResolvedValue([mockTerm]);
+    vi.spyOn(academicRecordsApi, 'getStudentRecords').mockResolvedValue([]);
+    vi.spyOn(advisingApi, 'fetchQueue').mockResolvedValue([]);
+    vi.spyOn(analyticsApi, 'getOverview').mockResolvedValue(null as never);
+    vi.spyOn(analyticsApi, 'getProgrammeProgress').mockResolvedValue(null as never);
+    vi.spyOn(curriculumApi, 'getProgrammes').mockResolvedValue([]);
+    vi.spyOn(curriculumApi, 'getCourses').mockResolvedValue([]);
+    vi.spyOn(academicRecordsApi, 'updateTerm').mockResolvedValue({ ...mockTerm, name: 'Fall 2026 Updated' });
+    vi.spyOn(academicRecordsApi, 'deleteTerm').mockResolvedValue(undefined);
+
+    render(
+      <BrowserRouter>
+        <DashboardPage />
+      </BrowserRouter>
+    );
+
+    expect(await screen.findByText(/Institutional System Administration/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /\+ Add Term/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit term 2026-FALL/i }));
+    fireEvent.change(screen.getByLabelText(/Term Name/i), { target: { value: 'Fall 2026 Updated' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Term/i }));
+
+    await waitFor(() => {
+      expect(academicRecordsApi.updateTerm).toHaveBeenCalledWith(
+        'term-1',
+        expect.objectContaining({ name: 'Fall 2026 Updated' })
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Delete term 2026-FALL/i }));
+    await waitFor(() => {
+      expect(academicRecordsApi.deleteTerm).toHaveBeenCalledWith('term-1');
+    });
+  });
 });

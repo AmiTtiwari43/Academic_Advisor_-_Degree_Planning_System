@@ -11,6 +11,8 @@ import {
   Info,
   Check,
   GraduationCap,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { PageHeader } from '../components/PageHeader/PageHeader';
@@ -43,8 +45,9 @@ const TABS: TabItem[] = [
 ];
 
 export const CareerGuidancePage: React.FC = () => {
-  const { hasRole } = useAuth();
-  const canManage = hasRole(['COORDINATOR', 'HOD', 'ADMIN']);
+  const { hasRole, isModerator } = useAuth();
+  const canManage =
+    Boolean(isModerator) || hasRole(['COORDINATOR', 'HOD', 'ADMIN', 'MODERATOR']);
 
   const [activeTab, setActiveTab] = useState<string>('gap');
 
@@ -74,8 +77,9 @@ export const CareerGuidancePage: React.FC = () => {
   const [skillSearchQuery, setSkillSearchQuery] = useState<string>('');
   const [isTaxonomyLoading, setIsTaxonomyLoading] = useState<boolean>(false);
 
-  // Add Skill Modal State
+  // Add/Edit Skill Modal State
   const [isAddSkillOpen, setIsAddSkillOpen] = useState<boolean>(false);
+  const [editingSkill, setEditingSkill] = useState<Skill | null>(null);
   const [newSkillCode, setNewSkillCode] = useState<string>('');
   const [newSkillName, setNewSkillName] = useState<string>('');
   const [newSkillCategory, setNewSkillCategory] = useState<SkillCategory>('TECHNICAL');
@@ -235,19 +239,43 @@ export const CareerGuidancePage: React.FC = () => {
     }
   };
 
-  // Handle Create Skill
+  // Handle Create / Edit Skill
+  const openCreateSkillDialog = () => {
+    setEditingSkill(null);
+    setNewSkillCode('');
+    setNewSkillName('');
+    setNewSkillCategory('TECHNICAL');
+    setNewSkillDescription('');
+    setIsAddSkillOpen(true);
+  };
+
+  const openEditSkillDialog = (skill: Skill) => {
+    setEditingSkill(skill);
+    setNewSkillCode(skill.code);
+    setNewSkillName(skill.name);
+    setNewSkillCategory(skill.category);
+    setNewSkillDescription(skill.description || '');
+    setIsAddSkillOpen(true);
+  };
+
   const handleCreateSkillSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newSkillCode || !newSkillName) return;
     setIsSubmittingSkill(true);
     try {
-      await careerApi.createSkill({
+      const payload = {
         code: newSkillCode.trim().toUpperCase(),
         name: newSkillName.trim(),
         category: newSkillCategory,
         description: newSkillDescription.trim(),
-      });
+      };
+      if (editingSkill) {
+        await careerApi.updateSkill(editingSkill.id, payload);
+      } else {
+        await careerApi.createSkill(payload);
+      }
       setIsAddSkillOpen(false);
+      setEditingSkill(null);
       setNewSkillCode('');
       setNewSkillName('');
       setNewSkillDescription('');
@@ -256,6 +284,24 @@ export const CareerGuidancePage: React.FC = () => {
       // Handled in dialog
     } finally {
       setIsSubmittingSkill(false);
+    }
+  };
+
+  const handleDeleteSkill = async (skill: Skill) => {
+    try {
+      await careerApi.deleteSkill(skill.id);
+      loadTaxonomy();
+    } catch {
+      // Handled silently
+    }
+  };
+
+  const handleDeleteMapping = async (mapping: CourseSkillMapping) => {
+    try {
+      await careerApi.deleteCourseSkill(mapping.id);
+      loadTaxonomy();
+    } catch {
+      // Handled silently
     }
   };
 
@@ -283,6 +329,37 @@ export const CareerGuidancePage: React.FC = () => {
       ),
     },
     { key: 'description', header: 'Description' },
+    ...(canManage
+      ? [
+          {
+            key: 'actions',
+            header: 'Actions',
+            align: 'right' as const,
+            render: (s: Skill) => (
+              <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  leftIcon={<Pencil size={12} />}
+                  onClick={() => openEditSkillDialog(s)}
+                  aria-label={`Edit skill ${s.code}`}
+                >
+                  Edit
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  leftIcon={<Trash2 size={12} />}
+                  onClick={() => handleDeleteSkill(s)}
+                  aria-label={`Delete skill ${s.code}`}
+                >
+                  Delete
+                </Button>
+              </div>
+            ),
+          },
+        ]
+      : []),
   ];
 
   const mappingColumns: Column<CourseSkillMapping>[] = [
@@ -302,6 +379,26 @@ export const CareerGuidancePage: React.FC = () => {
       align: 'right',
       render: (m) => `${(m.coverage_weight * 100).toFixed(0)}%`,
     },
+    ...(canManage
+      ? [
+          {
+            key: 'actions',
+            header: 'Actions',
+            align: 'right' as const,
+            render: (m: CourseSkillMapping) => (
+              <Button
+                size="sm"
+                variant="outline"
+                leftIcon={<Trash2 size={12} />}
+                onClick={() => handleDeleteMapping(m)}
+                aria-label={`Delete mapping ${m.course_code}-${m.skill_code}`}
+              >
+                Delete
+              </Button>
+            ),
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -706,7 +803,7 @@ export const CareerGuidancePage: React.FC = () => {
                           size="sm"
                           variant="primary"
                           leftIcon={<Plus size={14} />}
-                          onClick={() => setIsAddSkillOpen(true)}
+                          onClick={openCreateSkillDialog}
                         >
                           Add Skill
                         </Button>
@@ -742,11 +839,14 @@ export const CareerGuidancePage: React.FC = () => {
         </div>
       </div>
 
-      {/* Add Skill Dialog (Coordinator / Admin) */}
+      {/* Add / Edit Skill Dialog (Moderator / Coordinator / Admin) */}
       <Dialog
         isOpen={isAddSkillOpen}
-        onClose={() => setIsAddSkillOpen(false)}
-        title="Add New Competency / Skill"
+        onClose={() => {
+          setIsAddSkillOpen(false);
+          setEditingSkill(null);
+        }}
+        title={editingSkill ? 'Edit Competency / Skill' : 'Add New Competency / Skill'}
       >
         <form onSubmit={handleCreateSkillSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           <Input
