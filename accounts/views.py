@@ -15,13 +15,19 @@ from accounts.models import (
     UserProfile,
 )
 from accounts.permissions import (
+    MENTOR_ROLES,
     can_approve_signup_requests,
     can_assign_advisor,
     can_manage_curriculum,
+    can_manage_mentors,
+    can_modify_target_membership,
     can_view_student_record,
+    is_strict_admin,
 )
 from accounts.serializers import (
     AdvisorAssignmentSerializer,
+    GovernanceUserCreateSerializer,
+    GovernanceUserUpdateSerializer,
     LoginSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
@@ -31,16 +37,20 @@ from accounts.serializers import (
     TokenRefreshSerializer,
     UserMeSerializer,
     UserProfileSerializer,
+    serialize_governance_memberships,
 )
 from accounts.services import (
     approve_signup_request,
     assign_advisor,
     authenticate_and_login,
     confirm_password_reset,
+    create_institutional_user,
+    delete_institutional_user,
     logout_user,
     register_user,
     reject_signup_request,
     request_password_reset,
+    update_institutional_user,
     update_user_profile,
 )
 from accounts.throttling import (
@@ -254,11 +264,20 @@ class SignUpRequestApproveView(APIView):
 
         serializer = SignUpReviewSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        assign_role = serializer.validated_data.get("assign_role")
+        if assign_role in (Role.COORDINATOR, Role.ADMIN) and not is_strict_admin(
+            request.user, signup_req.institution
+        ):
+            return Response(
+                {"detail": "Only a System Administrator can approve users into Coordinator or Admin roles."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         try:
             updated = approve_signup_request(
                 signup_req,
                 request.user,
                 review_notes=serializer.validated_data.get("review_notes", ""),
+                assign_role=assign_role,
             )
             return Response(
                 SignUpRequestSerializer(updated).data, status=status.HTTP_200_OK
@@ -521,24 +540,42 @@ class AdvisorAssignmentListView(APIView):
         institution_id = request.data.get("institution")
         advisor_id = request.data.get("advisor")
         student_id = request.data.get("student")
+        student_record_id = request.data.get("student_record")
 
-        if not institution_id or not advisor_id or not student_id:
+        if not advisor_id or (not student_id and not student_record_id):
             return Response(
                 {"detail": "Missing required fields."}, status=status.HTTP_400_BAD_REQUEST
             )
 
         try:
-            institution = Institution.objects.get(id=institution_id)
+            institution = (
+                Institution.objects.get(id=institution_id)
+                if institution_id
+                else _resolve_governance_institution(request)
+            )
+            if not institution:
+                return Response({"detail": "Institution not found."}, status=status.HTTP_404_NOT_FOUND)
             advisor = InstitutionMembership.objects.get(id=advisor_id, institution=institution)
-            student = InstitutionMembership.objects.get(id=student_id, institution=institution)
-        except (Institution.DoesNotExist, InstitutionMembership.DoesNotExist):
+            if student_id:
+                student = InstitutionMembership.objects.get(id=student_id, institution=institution)
+            else:
+                from academic_records.models import StudentRecord
+
+                rec = StudentRecord.objects.get(id=student_record_id, institution=institution)
+                student = InstitutionMembership.objects.get(
+                    user=rec.student, institution=institution, role=Role.STUDENT
+                )
+        except Exception:
             return Response({"detail": "Record not found."}, status=status.HTTP_404_NOT_FOUND)
 
         if not can_assign_advisor(request.user, institution):
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
 
         try:
-            assignment = assign_advisor(institution, advisor, student)
+            replace_existing = bool(request.data.get("replace_existing", False))
+            assignment = assign_advisor(
+                institution, advisor, student, replace_existing=replace_existing
+            )
             return Response(
                 AdvisorAssignmentSerializer(assignment).data, status=status.HTTP_201_CREATED
             )
@@ -547,6 +584,235 @@ class AdvisorAssignmentListView(APIView):
                 {"detail": str(e.message if hasattr(e, "message") else e)},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+
+class AdvisorAssignmentDetailView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = AdvisorAssignmentSerializer
+
+    @extend_schema(
+        responses={204: None, 403: dict, 404: dict},
+        description="Deactivate/unassign a mentor-student relationship (HOD, Coordinator, or Admin).",
+    )
+    def delete(self, request, pk):
+        assignment = AdvisorAssignment.objects.select_related("institution").filter(id=pk).first()
+        if not assignment:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not request.user.is_superuser and not InstitutionMembership.objects.filter(
+            user=request.user, institution=assignment.institution, is_active=True
+        ).exists():
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not can_assign_advisor(request.user, assignment.institution):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+
+        assignment.is_active = False
+        assignment.save(update_fields=["is_active"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _resolve_governance_institution(request) -> Institution | None:
+    inst_id = (
+        request.query_params.get("institution_id")
+        or request.data.get("institution_id")
+        or request.headers.get("X-Institution-ID")
+    )
+    if inst_id:
+        return Institution.objects.filter(id=inst_id, is_active=True).first()
+    mem = (
+        InstitutionMembership.objects.filter(user=request.user, is_active=True)
+        .select_related("institution")
+        .first()
+    )
+    if mem:
+        return mem.institution
+    if request.user.is_superuser:
+        return Institution.objects.filter(is_active=True).first()
+    return None
+
+
+class GovernanceUserListCreateView(APIView):
+    """
+    Lists institutional users grouped/enriched for Admin/Coordinator dashboard or HOD Mentor management,
+    and creates new institutional user accounts respecting hierarchical governance boundaries.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    mentors_only = False
+
+    def _has_access(self, user, institution: Institution) -> bool:
+        if self.mentors_only:
+            return can_manage_mentors(user, institution)
+        return can_approve_signup_requests(user, institution)
+
+    def get(self, request):
+        institution = _resolve_governance_institution(request)
+        if not institution:
+            return Response(
+                {"detail": "Institution context not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+        if not self._has_access(request.user, institution):
+            return Response(
+                {"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN
+            )
+
+        qs = InstitutionMembership.objects.filter(institution=institution)
+        if self.mentors_only:
+            qs = qs.filter(role__in=MENTOR_ROLES)
+        else:
+            role_filter = (request.query_params.get("role") or "").strip().upper()
+            if role_filter:
+                qs = qs.filter(role=role_filter)
+
+        items = serialize_governance_memberships(qs)
+        if self.mentors_only:
+            return Response(items, status=status.HTTP_200_OK)
+
+        return Response(
+            {
+                "institution": {
+                    "id": str(institution.id),
+                    "name": institution.name,
+                    "code": institution.code,
+                    "domain": institution.domain,
+                },
+                "coordinators": [u for u in items if u["role"] == Role.COORDINATOR],
+                "faculty": [
+                    u
+                    for u in items
+                    if u["role"] in (Role.HOD, Role.MENTOR, Role.ADVISOR, Role.MODERATOR)
+                ],
+                "students": [u for u in items if u["role"] == Role.STUDENT],
+                "all_users": items,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    def post(self, request):
+        institution = _resolve_governance_institution(request)
+        if not institution:
+            return Response(
+                {"detail": "Institution context not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+        if not self._has_access(request.user, institution):
+            return Response(
+                {"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN
+            )
+
+        serializer = GovernanceUserCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        target_role = serializer.validated_data["role"].strip().upper()
+
+        if self.mentors_only and target_role not in MENTOR_ROLES:
+            return Response(
+                {"detail": "HODs may only create Mentor / Faculty Advisor profiles."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if target_role in (Role.COORDINATOR, Role.ADMIN) and not is_strict_admin(
+            request.user, institution
+        ):
+            return Response(
+                {"detail": "Only a System Administrator can create Coordinator or Admin accounts."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        try:
+            _, membership = create_institutional_user(
+                institution=institution,
+                **serializer.validated_data,
+            )
+            data = serialize_governance_memberships(
+                InstitutionMembership.objects.filter(id=membership.id)
+            )[0]
+            return Response(data, status=status.HTTP_201_CREATED)
+        except ValidationError as exc:
+            return Response(
+                {"detail": " ".join(exc.messages) if hasattr(exc, "messages") else str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+class GovernanceUserDetailView(APIView):
+    """
+    Retrieve, update/promote/revoke, or delete an institutional user membership.
+    Enforces strict coordinator-removal protection and HOD mentor-only boundaries.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    mentors_only = False
+
+    def _get_target(self, request, membership_id):
+        target = (
+            InstitutionMembership.objects.select_related("user", "institution")
+            .filter(id=membership_id)
+            .first()
+        )
+        if not target:
+            return None
+        if not request.user.is_superuser and not InstitutionMembership.objects.filter(
+            user=request.user, institution=target.institution, is_active=True
+        ).exists():
+            return None
+        return target
+
+    def patch(self, request, membership_id):
+        target = self._get_target(request, membership_id)
+        if not target:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if self.mentors_only and target.role not in MENTOR_ROLES:
+            return Response(
+                {"detail": "HODs can only modify Mentor / Faculty Advisor accounts."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = GovernanceUserUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        new_role = serializer.validated_data.get("role")
+        action = "deactivate" if serializer.validated_data.get("is_active") is False else "update"
+
+        allowed, reason = can_modify_target_membership(
+            request.user, target, action=action, new_role=new_role
+        )
+        if not allowed:
+            return Response({"detail": reason}, status=status.HTTP_403_FORBIDDEN)
+
+        try:
+            updated = update_institutional_user(
+                membership=target,
+                **serializer.validated_data,
+            )
+            data = serialize_governance_memberships(
+                InstitutionMembership.objects.filter(id=updated.id)
+            )[0]
+            return Response(data, status=status.HTTP_200_OK)
+        except ValidationError as exc:
+            return Response(
+                {"detail": " ".join(exc.messages) if hasattr(exc, "messages") else str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    def delete(self, request, membership_id):
+        target = self._get_target(request, membership_id)
+        if not target:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if self.mentors_only and target.role not in MENTOR_ROLES:
+            return Response(
+                {"detail": "HODs can only remove Mentor / Faculty Advisor accounts."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        allowed, reason = can_modify_target_membership(
+            request.user, target, action="delete"
+        )
+        if not allowed:
+            return Response({"detail": reason}, status=status.HTTP_403_FORBIDDEN)
+
+        delete_institutional_user(target)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class CurriculumManageTestStubView(APIView):

@@ -134,6 +134,17 @@ class SignUpReviewSerializer(serializers.Serializer):
     review_notes = serializers.CharField(
         required=False, allow_blank=True, default="", max_length=500
     )
+    assign_role = serializers.ChoiceField(
+        choices=[
+            (Role.MENTOR, "Mentor"),
+            (Role.ADVISOR, "Faculty Advisor"),
+            (Role.HOD, "Head of Department"),
+            (Role.MODERATOR, "Moderator"),
+            (Role.COORDINATOR, "Coordinator"),
+        ],
+        required=False,
+        allow_null=True,
+    )
 
 
 class PasswordResetRequestSerializer(serializers.Serializer):
@@ -209,7 +220,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
 
     def get_institution_name(self, obj: UserProfile) -> str:
         mem = obj.user.institution_memberships.filter(is_active=True).select_related("institution").first()
-        return mem.institution.name if mem and mem.institution else "Metropolitan State University"
+        return mem.institution.name if mem and mem.institution else "Aurelia University of Science & Technology"
 
     def get_academic_summary(self, obj: UserProfile) -> dict:
         summary = {}
@@ -388,3 +399,202 @@ class SignUpRequestSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = fields
+
+
+class GovernanceUserCreateSerializer(serializers.Serializer):
+    username = serializers.CharField(required=True, min_length=3, max_length=150)
+    email = serializers.EmailField(required=True)
+    password = serializers.CharField(required=True, write_only=True, min_length=12)
+    first_name = serializers.CharField(required=True, min_length=1, max_length=150)
+    last_name = serializers.CharField(required=True, min_length=1, max_length=150)
+    preferred_name = serializers.CharField(required=False, allow_blank=True, default="", max_length=128)
+    phone_number = serializers.CharField(required=False, allow_blank=True, default="", max_length=32)
+    registration_number = serializers.CharField(required=False, allow_blank=True, default="", max_length=64)
+    role = serializers.ChoiceField(
+        choices=[
+            (Role.COORDINATOR, "Coordinator"),
+            (Role.HOD, "Head of Department"),
+            (Role.MENTOR, "Mentor"),
+            (Role.ADVISOR, "Faculty Advisor"),
+            (Role.MODERATOR, "Moderator"),
+            (Role.STUDENT, "Student"),
+        ],
+        required=True,
+    )
+    is_active = serializers.BooleanField(required=False, default=True)
+
+    def validate_username(self, value: str) -> str:
+        return _run_validator(validate_username_identifier, value)
+
+    def validate_email(self, value: str) -> str:
+        return _run_validator(validate_email_address, value)
+
+    def validate_first_name(self, value: str) -> str:
+        return _run_validator(validate_person_name, value, "First name")
+
+    def validate_last_name(self, value: str) -> str:
+        return _run_validator(validate_person_name, value, "Last name")
+
+    def validate_preferred_name(self, value: str) -> str:
+        return _run_validator(validate_preferred_name, value)
+
+    def validate_phone_number(self, value: str) -> str:
+        return _run_validator(validate_phone_number, value)
+
+    def validate_registration_number(self, value: str) -> str:
+        return _run_validator(validate_registration_number, value)
+
+    def validate_password(self, value: str) -> str:
+        if len(value) < 12:
+            raise serializers.ValidationError("Password must be at least 12 characters long.")
+        if value.isdigit():
+            raise serializers.ValidationError("Password cannot be entirely numeric.")
+        if (
+            not re.search(r"[A-Z]", value)
+            or not re.search(r"[a-z]", value)
+            or not re.search(r"\d", value)
+        ):
+            raise serializers.ValidationError(
+                "Password must include uppercase, lowercase, and numeric characters."
+            )
+        return value
+
+
+class GovernanceUserUpdateSerializer(serializers.Serializer):
+    first_name = serializers.CharField(required=False, max_length=150)
+    last_name = serializers.CharField(required=False, max_length=150)
+    preferred_name = serializers.CharField(required=False, allow_blank=True, max_length=128)
+    email = serializers.EmailField(required=False)
+    phone_number = serializers.CharField(required=False, allow_blank=True, max_length=32)
+    registration_number = serializers.CharField(required=False, allow_blank=True, max_length=64)
+    role = serializers.ChoiceField(
+        choices=[
+            (Role.COORDINATOR, "Coordinator"),
+            (Role.HOD, "Head of Department"),
+            (Role.MENTOR, "Mentor"),
+            (Role.ADVISOR, "Faculty Advisor"),
+            (Role.MODERATOR, "Moderator"),
+            (Role.STUDENT, "Student"),
+        ],
+        required=False,
+    )
+    is_active = serializers.BooleanField(required=False)
+
+    def validate_first_name(self, value: str) -> str:
+        return _run_validator(validate_person_name, value, "First name")
+
+    def validate_last_name(self, value: str) -> str:
+        return _run_validator(validate_person_name, value, "Last name")
+
+    def validate_preferred_name(self, value: str) -> str:
+        return _run_validator(validate_preferred_name, value)
+
+    def validate_email(self, value: str) -> str:
+        return _run_validator(validate_email_address, value)
+
+    def validate_phone_number(self, value: str) -> str:
+        return _run_validator(validate_phone_number, value)
+
+    def validate_registration_number(self, value: str) -> str:
+        return _run_validator(validate_registration_number, value)
+
+
+def serialize_governance_memberships(memberships_qs) -> list[dict]:
+    """
+    Serializes institutional memberships enriched with profile contact fields,
+    mentor advisee load (max 10), student record academic metrics, and review counts.
+    """
+    from academic_records.models import StudentRecord
+    from planning.models import PlanReviewDecision
+
+    memberships = list(
+        memberships_qs.select_related("user", "user__profile", "institution").order_by(
+            "role", "user__first_name", "user__username"
+        )
+    )
+    if not memberships:
+        return []
+
+    inst_ids = {m.institution_id for m in memberships}
+    user_ids = [m.user_id for m in memberships]
+
+    active_assignments = list(
+        AdvisorAssignment.objects.filter(
+            institution_id__in=inst_ids, is_active=True
+        ).select_related("advisor__user", "student__user")
+    )
+    advisees_by_mentor: dict = {}
+    mentor_by_student: dict = {}
+    for aa in active_assignments:
+        advisees_by_mentor.setdefault(aa.advisor_id, []).append(
+            {
+                "assignment_id": str(aa.id),
+                "student_membership_id": str(aa.student_id),
+                "student_username": aa.student.user.username,
+                "student_name": aa.student.user.get_full_name() or aa.student.user.username,
+            }
+        )
+        mentor_by_student[aa.student_id] = {
+            "assignment_id": str(aa.id),
+            "mentor_membership_id": str(aa.advisor_id),
+            "mentor_username": aa.advisor.user.username,
+            "mentor_name": aa.advisor.user.get_full_name() or aa.advisor.user.username,
+        }
+
+    records_by_user = {
+        rec.student_id: rec
+        for rec in StudentRecord.objects.filter(
+            institution_id__in=inst_ids, student_id__in=user_ids
+        ).select_related("programme")
+    }
+
+    reviews_by_user: dict[int, int] = {}
+    for rev_uid in PlanReviewDecision.objects.filter(
+        institution_id__in=inst_ids, reviewer_id__in=user_ids
+    ).values_list("reviewer_id", flat=True):
+        reviews_by_user[rev_uid] = reviews_by_user.get(rev_uid, 0) + 1
+
+    payload = []
+    for m in memberships:
+        u = m.user
+        prof = getattr(u, "profile", None)
+        reg_no = (
+            prof.get_or_generate_registration_number()
+            if prof
+            else f"REG-2026-{u.id:04d}"
+        )
+        rec = records_by_user.get(u.id)
+        advisee_list = advisees_by_mentor.get(m.id, [])
+        mentor_info = mentor_by_student.get(m.id)
+        payload.append(
+            {
+                "membership_id": str(m.id),
+                "user_id": str(u.id),
+                "username": u.username,
+                "email": u.email,
+                "first_name": u.first_name,
+                "last_name": u.last_name,
+                "preferred_name": prof.preferred_name if prof else "",
+                "phone_number": prof.phone_number if prof else "",
+                "registration_number": reg_no,
+                "role": m.role,
+                "is_active": m.is_active and u.is_active,
+                "is_staff": u.is_staff,
+                "is_superuser": u.is_superuser,
+                "institution_id": str(m.institution_id),
+                "institution_name": m.institution.name,
+                "institution_code": m.institution.code,
+                "assigned_students_count": len(advisee_list),
+                "mentor_capacity_max": 10,
+                "assigned_students": advisee_list,
+                "assigned_mentor": mentor_info,
+                "student_record_id": str(rec.id) if rec else None,
+                "programme_name": rec.programme.name if rec and rec.programme else None,
+                "programme_code": rec.programme.code if rec and rec.programme else None,
+                "cgpa": float(rec.cached_cgpa) if rec else None,
+                "earned_credits": float(rec.cached_total_credits) if rec else None,
+                "reviewed_plans_count": reviews_by_user.get(u.id, 0),
+                "created_at": m.created_at.isoformat(),
+            }
+        )
+    return payload

@@ -83,8 +83,14 @@ from planning.models import (
     PlanReviewDecision, ReviewAction, OverrideEvent, OverrideType, PlanAuditLog
 )
 from advising.models import (
-    StudentRiskProfile, OverallRiskLevel, RiskSeverity, RiskCategory,
-    RiskAcknowledgment, AcknowledgmentStatus
+    CurriculumRectification,
+    CurriculumRectificationStatus,
+    StudentRiskProfile,
+    OverallRiskLevel,
+    RiskSeverity,
+    RiskCategory,
+    RiskAcknowledgment,
+    AcknowledgmentStatus,
 )
 from advising.services import evaluate_student_risks
 from degree_audit.services import run_degree_audit
@@ -100,30 +106,42 @@ COMMON_PASSWORD = "Password123!"
 
 def seed_database():
     print("=" * 80, flush=True)
-    print("🎓 SEEDING EXPANSIVE UNIVERSITY DATASET: ANTIGRAVITY GLOBAL UNIVERSITY (AGU)", flush=True)
+    print("🎓 SEEDING SINGLE UNIVERSITY DATASET: AURELIA UNIVERSITY OF SCIENCE & TECHNOLOGY (AUST)", flush=True)
     print("=" * 80, flush=True)
 
     # -------------------------------------------------------------------------
-    # 1. INSTITUTIONS & DEPARTMENTS (At least 3 institutions & 6 departments)
+    # 1. SINGLE INSTITUTION & DEPARTMENTS
     # -------------------------------------------------------------------------
-    institutions_data = [
-        ("AGU", "Antigravity Global University & Institute of Technology", "agu.edu", True),
-        ("PCU", "Pacific Coast University", "pacificcoast.edu", True),
-        ("MSIT", "Metropolitan State Institute of Technology", "msit.edu", True),
-    ]
-    institutions = {}
-    for code, name, domain, is_act in institutions_data:
-        inst_obj, _ = Institution.objects.get_or_create(
-            code=code,
-            defaults={"name": name, "domain": domain, "is_active": is_act}
+    inst = Institution.objects.filter(code="AUST").first()
+    if not inst:
+        inst = Institution.objects.filter(code="AGU").first()
+    if inst:
+        inst.code = "AUST"
+        inst.name = "Aurelia University of Science & Technology"
+        inst.domain = "aust.edu"
+        inst.is_active = True
+        inst.save()
+    else:
+        inst = Institution.objects.create(
+            code="AUST",
+            name="Aurelia University of Science & Technology",
+            domain="aust.edu",
+            is_active=True,
         )
-        inst_obj.name = name
-        inst_obj.domain = domain
-        inst_obj.is_active = is_act
-        inst_obj.save()
-        institutions[code] = inst_obj
-    inst = institutions["AGU"]
-    print(f"✓ Institutions: {len(institutions)} established ({', '.join(institutions.keys())})", flush=True)
+
+    # Consolidate any extra institutions into AUST cleanly without losing user accounts
+    for extra_inst in Institution.objects.exclude(id=inst.id):
+        for m in InstitutionMembership.objects.filter(institution=extra_inst):
+            if not InstitutionMembership.objects.filter(user=m.user, institution=inst, role=m.role).exists():
+                m.institution = inst
+                m.save(update_fields=["institution"])
+            else:
+                m.is_active = False
+                m.save(update_fields=["is_active"])
+        extra_inst.is_active = False
+        extra_inst.save(update_fields=["is_active"])
+
+    print(f"✓ Single University Established: {inst.name} ({inst.code})", flush=True)
 
     departments_data = [
         ("CS", "Department of Computer Science & Systems"),
@@ -173,48 +191,6 @@ def seed_database():
         t.is_active = is_act
         t.save()
         terms[code] = t
-
-    # Ensure secondary institutions also have an active term & published curriculum for self-signup
-    for sec_code in ["PCU", "MSIT"]:
-        sec_inst = institutions[sec_code]
-        AcademicTerm.objects.get_or_create(
-            institution=sec_inst,
-            code="FA2026",
-            defaults={
-                "name": "Fall 2026",
-                "season": TermSeason.FALL,
-                "year": 2026,
-                "start_date": "2026-09-01",
-                "end_date": "2026-12-20",
-                "is_active": True,
-            },
-        )
-        sec_prog, _ = Programme.objects.get_or_create(
-            institution=sec_inst,
-            code="CS-BS",
-            defaults={
-                "name": f"{sec_code} B.S. Computer Science",
-                "department": "Computer Science",
-                "degree_type": DegreeType.BACHELOR,
-                "is_active": True,
-            },
-        )
-        sec_curr, _ = CurriculumVersion.objects.get_or_create(
-            institution=sec_inst,
-            programme=sec_prog,
-            version_number=1,
-            defaults={
-                "status": CurriculumStatus.PUBLISHED,
-                "academic_year": "2026-2027",
-                "total_credits_required": Decimal("120.00"),
-                "published_at": timezone.now(),
-            },
-        )
-        if sec_curr.status != CurriculumStatus.PUBLISHED:
-            sec_curr.status = CurriculumStatus.PUBLISHED
-            sec_curr.published_at = sec_curr.published_at or timezone.now()
-            sec_curr.save(update_fields=["status", "published_at"])
-
     print(f"✓ Academic Terms: {len(terms)} terms configured (FA2024 through SP2028)", flush=True)
 
     # -------------------------------------------------------------------------
@@ -886,77 +862,82 @@ def seed_database():
 
         return user, mem
 
-    # Institutional Staff
+    # Institutional Staff (Decided Admin + Coordinators + HOD + Approved Faculty/Mentors)
     admin_user, admin_mem = get_or_create_user(
-        "admin_super", "registrar@agu.edu", "Arthur", "Pendelton", Role.ADMIN,
+        "admin_super", "registrar@aust.edu", "Arthur", "Pendelton", Role.ADMIN,
         is_staff=True, is_super=True, phone="+1 (555) 019-2831", pref="Arthur",
         reg_no="ADM-2026-0001",
     )
     coord_user, coord_mem = get_or_create_user(
-        "coordinator_cora", "cora.vance@agu.edu", "Dr. Cora", "Vance", Role.COORDINATOR,
+        "coordinator_cora", "cora.vance@aust.edu", "Dr. Cora", "Vance", Role.COORDINATOR,
         is_staff=True, phone="+1 (555) 019-4820", pref="Dr. Vance",
         reg_no="ADM-2026-0002",
     )
+    coord_dev, _ = get_or_create_user(
+        "coordinator_dev", "dev.menon@aust.edu", "Prof. Dev", "Menon", Role.COORDINATOR,
+        is_staff=True, phone="+1 (555) 019-4821", pref="Prof. Menon",
+        reg_no="CRD-2026-0003",
+    )
     advisor_alice, adv_alice_mem = get_or_create_user(
-        "advisor_alice", "alice.chen@agu.edu", "Dr. Alice", "Chen", Role.ADVISOR,
+        "advisor_alice", "alice.chen@aust.edu", "Dr. Alice", "Chen", Role.ADVISOR,
         is_staff=True, phone="+1 (555) 019-3391", pref="Dr. Chen",
         reg_no="FAC-2026-0003",
     )
     advisor_robert, adv_robert_mem = get_or_create_user(
-        "advisor_robert", "robert.sterling@agu.edu", "Prof. Robert", "Sterling", Role.ADVISOR,
+        "advisor_robert", "robert.sterling@aust.edu", "Prof. Robert", "Sterling", Role.ADVISOR,
         is_staff=True, phone="+1 (555) 019-7712", pref="Prof. Sterling",
         reg_no="FAC-2026-0004",
     )
+    mentor_rachel, _ = get_or_create_user(
+        "mentor_rachel", "rachel.kim@aust.edu", "Dr. Rachel", "Kim", Role.MENTOR,
+        is_staff=True, phone="+1 (555) 019-5501", pref="Dr. Kim",
+        reg_no="MNT-2026-0006",
+    )
     hod_user, hod_mem = get_or_create_user(
-        "hod_alan", "alan.sterling@agu.edu", "Dr. Alan", "Sterling", Role.HOD,
+        "hod_alan", "alan.sterling@aust.edu", "Dr. Alan", "Sterling", Role.HOD,
         is_staff=True, phone="+1 (555) 019-3301", pref="Dr. Sterling",
         reg_no="ADM-2026-0005",
     )
-    moderator_user, moderator_mem = get_or_create_user(
-        "moderator_maya", "maya.lin@agu.edu", "Maya", "Lin", Role.MODERATOR,
-        is_staff=True, phone="+1 (555) 019-5501", pref="Maya Lin",
-        reg_no="MOD-2026-0001",
-    )
 
-    # Pending Sign-Up Request Personas (awaiting Admin approval on Dashboard)
-    pending_mod_user, _ = get_or_create_user(
-        "pending_mod_sam", "sam.patel@agu.edu", "Sam", "Patel", Role.MODERATOR,
+    # Pending Faculty/Mentor Sign-Up Requests (awaiting Admin or Coordinator approval)
+    pending_mentor_sam, _ = get_or_create_user(
+        "pending_mentor_sam", "sam.patel@aust.edu", "Sam", "Patel", Role.MENTOR,
         phone="+1 (555) 019-6601", pref="Sam Patel",
-        reg_no="MOD-2026-0101", is_active=False,
+        reg_no="MNT-2026-0101", is_active=False,
     )
-    pending_hod_user, _ = get_or_create_user(
-        "pending_hod_nina", "nina.kapoor@agu.edu", "Dr. Nina", "Kapoor", Role.HOD,
+    pending_mentor_nina, _ = get_or_create_user(
+        "pending_mentor_nina", "nina.kapoor@aust.edu", "Dr. Nina", "Kapoor", Role.MENTOR,
         phone="+1 (555) 019-6602", pref="Dr. Kapoor",
-        reg_no="HOD-2026-0102", is_active=False,
+        reg_no="MNT-2026-0102", is_active=False,
     )
 
     SignUpRequest.objects.filter(institution=inst).delete()
     SignUpRequest.objects.create(
         institution=inst,
-        user=moderator_user,
-        requested_role=Role.MODERATOR,
+        user=mentor_rachel,
+        requested_role=Role.MENTOR,
         status=SignUpRequestStatus.APPROVED,
-        registration_number="MOD-2026-0001",
-        notes="Initial university advising moderator onboarding.",
+        registration_number="MNT-2026-0006",
+        notes="Faculty onboarding for Systems & Advising cohort.",
         reviewed_by=admin_user,
         reviewed_at=timezone.now(),
-        review_notes="Verified university moderator appointment.",
+        review_notes="Verified faculty credentials; activated as Mentor.",
     )
     SignUpRequest.objects.create(
         institution=inst,
-        user=pending_mod_user,
-        requested_role=Role.MODERATOR,
+        user=pending_mentor_sam,
+        requested_role=Role.MENTOR,
         status=SignUpRequestStatus.PENDING,
-        registration_number="MOD-2026-0101",
-        notes="Requesting Moderator role for CS curriculum and advising review.",
+        registration_number="MNT-2026-0101",
+        notes="New faculty applicant requesting verification as Mentor (or HOD).",
     )
     SignUpRequest.objects.create(
         institution=inst,
-        user=pending_hod_user,
-        requested_role=Role.HOD,
+        user=pending_mentor_nina,
+        requested_role=Role.MENTOR,
         status=SignUpRequestStatus.PENDING,
-        registration_number="HOD-2026-0102",
-        notes="Incoming Head of Department for Data Science & Artificial Intelligence.",
+        registration_number="MNT-2026-0102",
+        notes="Senior faculty candidate for Data Science & AI advising / HOD.",
     )
 
     # 7 Diverse Student Personas (Complete Degree Pathways of 30-40 Subjects!)
@@ -1793,19 +1774,61 @@ def seed_database():
         )
     print(f"✓ Django Admin Audit Logs: {LogEntry.objects.count()} administrative action entries logged", flush=True)
 
+    # Seed HOD Curriculum Rectifications & Suggested Changes
+    CurriculumRectification.objects.filter(institution=inst).delete()
+    CurriculumRectification.objects.create(
+        institution=inst,
+        student_record=students["student_marcus"]["record"],
+        curriculum_version=curriculums["SE-BS"],
+        created_by=hod_user,
+        title="Core Systems Sequence Rectification",
+        suggestion=(
+            "Complete MATH102 and SE201 before attempting SE302 in FA2027 to stabilize "
+            "academic standing and avoid prerequisite blocks."
+        ),
+        status=CurriculumRectificationStatus.PENDING,
+    )
+    CurriculumRectification.objects.create(
+        institution=inst,
+        student_record=students["student_alex"]["record"],
+        curriculum_version=curriculums["CS-BS"],
+        created_by=hod_user,
+        title="Elective Balance & Cloud Lab Rectification",
+        suggestion=(
+            "Move COMM105 into SP2027 alongside CS330 and pair CS405 with CS420 in FA2027 "
+            "to keep term load within 16 credits."
+        ),
+        status=CurriculumRectificationStatus.PENDING,
+    )
+    CurriculumRectification.objects.create(
+        institution=inst,
+        student_record=students["student_priya"]["record"],
+        curriculum_version=curriculums["DS-BS"],
+        created_by=hod_user,
+        title="Transfer Mathematics Articulation Verification",
+        suggestion="Articulated transfer credits for MATH101 and CS101 satisfy DS core prerequisites.",
+        status=CurriculumRectificationStatus.RESOLVED,
+        resolution_note="Verified and applied to pinned DS-BS curriculum.",
+        resolved_by=hod_user,
+    )
+    print(f"✓ HOD Curriculum Rectifications: {CurriculumRectification.objects.filter(institution=inst).count()} suggestions logged", flush=True)
+
     # -------------------------------------------------------------------------
     # TABLE SUMMARY VERIFICATION
     # -------------------------------------------------------------------------
     print("=" * 80, flush=True)
-    print("📊 COMPLETE TABLE INSTANCE AUDIT (VERIFYING AT LEAST 2-3 ENTRIES IN ALL TABLES)", flush=True)
+    print("📊 COMPLETE TABLE INSTANCE AUDIT (VERIFYING CONSISTENT ENTRIES IN ALL TABLES)", flush=True)
     print("=" * 80, flush=True)
+    active_inst_count = Institution.objects.filter(is_active=True).count()
+    print(f"  ✓ CHECK  Active Institutions (Single University): {active_inst_count} active", flush=True)
     models_to_check = [
-        ("Institutions", Institution),
+        ("Institutions (Active)", None),
         ("Departments", Department),
         ("User Profiles", UserProfile),
         ("Institution Memberships", InstitutionMembership),
         ("Sign-Up Requests", SignUpRequest),
         ("Advisor Assignments", AdvisorAssignment),
+        ("Curriculum Rectifications", CurriculumRectification),
         ("Programmes", Programme),
         ("Curriculum Versions", CurriculumVersion),
         ("Credit Categories", CreditCategory),
@@ -1838,8 +1861,11 @@ def seed_database():
         ("Admin Log Entries", LogEntry),
     ]
 
-    all_passed = True
+    all_passed = active_inst_count == 1
     for label, model_cls in models_to_check:
+        if model_cls is None:
+            print(f"  {'✓ PASS' if active_inst_count == 1 else '✗ FAIL':<8} {label:<35}: {active_inst_count} active (single university)", flush=True)
+            continue
         count = model_cls.objects.count()
         status_flag = "✓ PASS" if count >= 2 else "✗ FAIL"
         if count < 2:
@@ -1862,10 +1888,11 @@ def seed_database():
     print("   Username: hod_alan", flush=True)
     print("   Role:     Head of Department (HOD) - Computer Science & Systems", flush=True)
     print()
-    print("3. PROGRAMME COORDINATOR & MODERATOR", flush=True)
+    print("3. INSTITUTIONAL COORDINATORS & FACULTY MENTORS", flush=True)
     print("   Username: coordinator_cora | Reg ID: ADM-2026-0002 (COORDINATOR)", flush=True)
-    print("   Username: moderator_maya   | Reg ID: MOD-2026-0001 (MODERATOR)", flush=True)
-    print("   Pending Admin Approval: pending_mod_sam (MODERATOR), pending_hod_nina (HOD)", flush=True)
+    print("   Username: coordinator_dev  | Reg ID: CRD-2026-0003 (COORDINATOR)", flush=True)
+    print("   Username: mentor_rachel    | Reg ID: MNT-2026-0006 (MENTOR)", flush=True)
+    print("   Pending Faculty Approval: pending_mentor_sam (MENTOR), pending_mentor_nina (MENTOR)", flush=True)
     print()
     print("4. FACULTY ACADEMIC ADVISORS", flush=True)
     print("   Username: advisor_alice  | Reg ID: FAC-2026-0003 (Senior Faculty Advisor - CS)", flush=True)

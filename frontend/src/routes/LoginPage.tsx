@@ -115,7 +115,7 @@ export const LoginPage: React.FC = () => {
               setUsername(e.target.value);
               if (usernameError) setUsernameError(null);
             }}
-            placeholder="e.g. STU-2026-0002, student_alex, or alex@agu.edu"
+            placeholder="e.g. STU-2026-0002, student_alex, or alex.rivera@agu.edu"
             helperText="Students may sign in using their university-assigned Registration ID."
             errorMessage={usernameError || undefined}
             required

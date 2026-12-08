@@ -1,5 +1,6 @@
 import { apiClient } from './client';
 import { PlanStatus, PlanVersionStatus } from './planning';
+import { CurriculumRectificationItem, CurriculumRectificationStatus } from '../types';
 
 export interface ReviewQueueItem {
   plan_id: string;
@@ -153,5 +154,40 @@ export const advisingApi = {
 
   fetchOverrides: (planId: string): Promise<OverrideEvent[]> => {
     return apiClient.get<OverrideEvent[]>(`/api/v1/plans/${planId}/overrides/`);
+  },
+
+  fetchRectifications: (studentRecordId?: string): Promise<CurriculumRectificationItem[]> => {
+    return apiClient.get<CurriculumRectificationItem[]>('/api/v1/advising/rectifications/', {
+      params: studentRecordId ? { student_record: studentRecordId } : undefined,
+    });
+  },
+
+  createRectification: (payload: {
+    student_record: string;
+    title: string;
+    suggestion: string;
+    plan?: string;
+    curriculum_version?: string;
+  }): Promise<CurriculumRectificationItem> => {
+    return apiClient.post<CurriculumRectificationItem>('/api/v1/advising/rectifications/', payload);
+  },
+
+  updateRectification: (
+    id: string,
+    payload: {
+      title?: string;
+      suggestion?: string;
+      status?: CurriculumRectificationStatus;
+      resolution_note?: string;
+    }
+  ): Promise<CurriculumRectificationItem> => {
+    return apiClient.patch<CurriculumRectificationItem>(
+      `/api/v1/advising/rectifications/${id}/`,
+      payload
+    );
+  },
+
+  deleteRectification: (id: string): Promise<void> => {
+    return apiClient.delete<void>(`/api/v1/advising/rectifications/${id}/`);
   },
 };

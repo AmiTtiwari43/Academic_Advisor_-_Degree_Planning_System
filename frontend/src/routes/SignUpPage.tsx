@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { authApi } from '../api/auth';
 import { Button, Input, Select } from '../components';
 import { useAuth } from '../context/AuthContext';
-import { InstitutionSummary, Role, SignUpRequestItem } from '../types';
+import { InstitutionSummary, SignUpRequestItem } from '../types';
 import {
   extractApiError,
   validateEmail,
@@ -15,7 +15,7 @@ import {
 } from '../utils/validation';
 import styles from './LoginPage.module.css';
 
-type SignUpRoleOption = Exclude<Role, 'ADMIN'>;
+type SignUpRoleOption = 'STUDENT' | 'MENTOR';
 
 interface FieldErrors {
   firstName?: string;
@@ -31,14 +31,7 @@ interface FieldErrors {
   notes?: string;
 }
 
-const ALLOWED_SIGNUP_ROLES: SignUpRoleOption[] = [
-  'STUDENT',
-  'ADVISOR',
-  'MENTOR',
-  'COORDINATOR',
-  'HOD',
-  'MODERATOR',
-];
+const ALLOWED_SIGNUP_ROLES: SignUpRoleOption[] = ['STUDENT', 'MENTOR'];
 
 export const SignUpPage: React.FC = () => {
   const navigate = useNavigate();
@@ -84,7 +77,7 @@ export const SignUpPage: React.FC = () => {
     };
   }, []);
 
-  const requiresAdminApproval = role === 'MODERATOR' || role === 'HOD';
+  const requiresAdminApproval = role !== 'STUDENT';
 
   const validateForm = (): FieldErrors => {
     const errs: FieldErrors = {};
@@ -246,7 +239,7 @@ export const SignUpPage: React.FC = () => {
         <div className={styles.header}>
           <h1 className={styles.title}>Create Institutional Account</h1>
           <p className={styles.subtitle}>
-            Register as a student using your university ID, or request Moderator / HOD access.
+            Students get immediate access with their university ID. Faculty &amp; Mentors require Admin/Coordinator approval.
           </p>
         </div>
 
@@ -269,27 +262,31 @@ export const SignUpPage: React.FC = () => {
             }}
             role="note"
           >
-            <strong>Admin Approval Required:</strong> {role} sign-up requests remain pending until
-            accepted by an Institutional Administrator.
+            <strong>Approval Required:</strong> Faculty/Mentor sign-up requests remain pending
+            until verified by an Administrator or Coordinator, who can then approve you as Mentor
+            or promote you to HOD.
           </div>
         )}
 
         <form onSubmit={handleSubmit} className={styles.form} noValidate>
           <Select
             id="signup-institution"
-            label="Institution"
+            label="University"
             value={institutionId}
-            onChange={(e) => setInstitutionId(e.target.value)}
+            onChange={(e) => {
+              setInstitutionId(e.target.value);
+              clearFieldError('institutionId');
+            }}
             options={
               institutions.length > 0
                 ? institutions.map((inst) => ({
                     value: inst.id,
                     label: `${inst.name} (${inst.code})`,
                   }))
-                : [{ value: '', label: 'Loading institutions...' }]
+                : [{ value: '', label: 'Loading university...' }]
             }
             errorMessage={fieldErrors.institutionId}
-            disabled={isSubmitting}
+            disabled={isSubmitting || institutions.length === 1}
           />
 
           <Select
@@ -302,11 +299,7 @@ export const SignUpPage: React.FC = () => {
             }}
             options={[
               { value: 'STUDENT', label: 'Student (Immediate Access)' },
-              { value: 'ADVISOR', label: 'Faculty Advisor' },
-              { value: 'MENTOR', label: 'Mentor' },
-              { value: 'COORDINATOR', label: 'Programme Coordinator' },
-              { value: 'HOD', label: 'Head of Department (Requires Admin Approval)' },
-              { value: 'MODERATOR', label: 'Moderator (Requires Admin Approval)' },
+              { value: 'MENTOR', label: 'Faculty / Mentor (Requires Admin Approval)' },
             ]}
             errorMessage={fieldErrors.role}
             disabled={isSubmitting}
@@ -365,7 +358,7 @@ export const SignUpPage: React.FC = () => {
               setEmail(e.target.value);
               clearFieldError('email');
             }}
-            placeholder="e.g. alex.rivera@agu.edu"
+            placeholder="e.g. alex.rivera@aust.edu"
             errorMessage={fieldErrors.email}
             required
             disabled={isSubmitting}

@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from advising.models import RiskAcknowledgment, StudentRiskProfile
+from advising.models import CurriculumRectification, RiskAcknowledgment, StudentRiskProfile
 
 
 @admin.register(StudentRiskProfile)
@@ -30,3 +30,10 @@ class RiskAcknowledgmentAdmin(admin.ModelAdmin):
     )
     list_filter = ("institution", "status", "indicator_code")
     search_fields = ("risk_profile__student_record__student__username", "advisor__username", "notes")
+
+
+@admin.register(CurriculumRectification)
+class CurriculumRectificationAdmin(admin.ModelAdmin):
+    list_display = ("title", "student_record", "status", "created_by", "created_at")
+    list_filter = ("institution", "status")
+    search_fields = ("title", "suggestion", "student_record__student__username")

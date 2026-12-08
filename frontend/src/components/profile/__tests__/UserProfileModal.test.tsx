@@ -86,10 +86,10 @@ describe('UserProfileModal Component', () => {
     expect(screen.getByText('Alex R.')).toBeInTheDocument();
     expect(screen.getByText('@student_alex')).toBeInTheDocument();
     expect(screen.getAllByText('STUDENT').length).toBeGreaterThan(0);
-    expect(screen.getByText('Metropolitan State University')).toBeInTheDocument();
 
-    // Check academic summary
+    // Check loaded profile institution & academic summary
     await waitFor(() => {
+      expect(screen.getByText('Metropolitan State University')).toBeInTheDocument();
       expect(screen.getByText('8.39 / 10.00')).toBeInTheDocument();
       expect(screen.getByText('58 cr')).toBeInTheDocument();
       expect(screen.getByText('B.S. in Computer Science (BS-CS)')).toBeInTheDocument();

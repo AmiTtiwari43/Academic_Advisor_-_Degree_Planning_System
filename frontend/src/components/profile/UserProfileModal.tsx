@@ -218,7 +218,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
               <span className={styles.username}>@{profile?.username || user?.username}</span>
               <div className={styles.institutionRow}>
                 <Building2 size={13} />
-                <span>{profile?.institution_name || 'Metropolitan State University'}</span>
+                <span>{profile?.institution_name || 'Aurelia University of Science & Technology'}</span>
               </div>
             </div>
           </div>

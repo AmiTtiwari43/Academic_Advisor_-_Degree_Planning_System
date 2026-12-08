@@ -151,12 +151,11 @@ def is_system_admin(actor_user: User) -> bool:
     ).exists()
 
 
-def can_approve_signup_requests(
+def is_strict_admin(
     actor_user: User, institution: Institution | None = None
 ) -> bool:
     """
-    Determines if actor_user has Administrator permission to review and accept/reject
-    Moderator and HOD sign-up requests. Strictly limited to ADMIN and superusers.
+    True only for Django superusers or holders of an active Role.ADMIN membership.
     """
     if not actor_user.is_authenticated or not actor_user.is_active:
         return False
@@ -170,6 +169,104 @@ def can_approve_signup_requests(
     if institution is not None:
         qs = qs.filter(institution=institution)
     return qs.exists()
+
+
+def can_approve_signup_requests(
+    actor_user: User, institution: Institution | None = None
+) -> bool:
+    """
+    Admins and Coordinators can approve/reject non-student sign-up requests
+    and grant/revoke HOD & Mentor permissions.
+    (Coordinators cannot remove or demote other Coordinators.)
+    """
+    if not actor_user.is_authenticated or not actor_user.is_active:
+        return False
+    if actor_user.is_superuser:
+        return True
+    qs = InstitutionMembership.objects.filter(
+        user=actor_user,
+        role__in=[Role.ADMIN, Role.COORDINATOR],
+        is_active=True,
+    )
+    if institution is not None:
+        qs = qs.filter(institution=institution)
+    return qs.exists()
+
+
+def can_manage_mentors(
+    actor_user: User, institution: Institution | None = None
+) -> bool:
+    """
+    HODs, Coordinators, and Admins can manage Mentors/Advisors and assign them to students.
+    """
+    if not actor_user.is_authenticated or not actor_user.is_active:
+        return False
+    if actor_user.is_superuser:
+        return True
+    qs = InstitutionMembership.objects.filter(
+        user=actor_user,
+        role__in=[Role.ADMIN, Role.COORDINATOR, Role.HOD],
+        is_active=True,
+    )
+    if institution is not None:
+        qs = qs.filter(institution=institution)
+    return qs.exists()
+
+
+def can_modify_target_membership(
+    actor_user: User,
+    target_membership: InstitutionMembership,
+    *,
+    action: str = "update",
+    new_role: str | None = None,
+) -> tuple[bool, str]:
+    """
+    Enforces hierarchical governance CRUD permissions:
+    - ADMIN / superuser: CRUD on every profile except deleting/deactivating self.
+    - COORDINATOR: Admin-equivalent CRUD on HOD, MENTOR, ADVISOR, MODERATOR, STUDENT,
+      EXCEPT cannot delete, deactivate, or modify COORDINATOR or ADMIN accounts,
+      and cannot grant COORDINATOR/ADMIN roles.
+    - HOD: CRUD strictly on MENTOR / ADVISOR faculty accounts within the institution.
+    """
+    if not actor_user.is_authenticated or not actor_user.is_active:
+        return False, "Authentication required."
+
+    inst = target_membership.institution
+    if target_membership.user_id == actor_user.id and action in ("delete", "deactivate"):
+        return False, "You cannot remove or deactivate your own active account."
+
+    if target_membership.role == Role.ADMIN or target_membership.user.is_superuser:
+        if not actor_user.is_superuser:
+            return False, "Only a superuser can modify or remove System Administrator accounts."
+
+    if is_strict_admin(actor_user, inst):
+        if new_role == Role.ADMIN and not actor_user.is_superuser:
+            return False, "Only a superuser can grant the System Administrator role."
+        return True, ""
+
+    actor_roles = get_user_roles_for_institution(actor_user, inst)
+
+    if Role.COORDINATOR in actor_roles:
+        if target_membership.role in (Role.COORDINATOR, Role.ADMIN):
+            return (
+                False,
+                "Coordinators cannot edit, deactivate, or remove Coordinator or Administrator accounts.",
+            )
+        if new_role in (Role.COORDINATOR, Role.ADMIN):
+            return (
+                False,
+                "Only an Administrator can promote or assign Coordinator or Administrator roles.",
+            )
+        return True, ""
+
+    if Role.HOD in actor_roles:
+        if target_membership.role not in MENTOR_ROLES:
+            return False, "HODs can only manage Mentor / Faculty Advisor profiles."
+        if new_role is not None and new_role not in MENTOR_ROLES:
+            return False, "HODs cannot promote users to HOD, Coordinator, or Admin roles."
+        return True, ""
+
+    return False, "You do not have permission to manage institutional user profiles."
 
 
 class IsAuthenticatedAndActive(permissions.BasePermission):

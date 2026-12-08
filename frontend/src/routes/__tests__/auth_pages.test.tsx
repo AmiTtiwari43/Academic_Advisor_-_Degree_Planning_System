@@ -208,21 +208,21 @@ describe('Authentication Pages', () => {
     });
   });
 
-  it('validates SignUpPage fields and submits Moderator approval request', async () => {
+  it('validates SignUpPage fields and submits Mentor approval request', async () => {
     (authApi.register as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       requires_approval: true,
       request_status: 'PENDING',
       signup_request: {
         id: 'req-1',
         institution: 'inst-1',
-        institution_name: 'Alpha University',
-        institution_code: 'ALPHA',
+        institution_name: 'Aurelia University of Science & Technology',
+        institution_code: 'AUST',
         user: '22',
-        username: 'new_mod',
-        email: 'new_mod@alpha.edu',
+        username: 'new_mentor',
+        email: 'new_mentor@aust.edu',
         first_name: 'Morgan',
         last_name: 'Lee',
-        requested_role: 'MODERATOR',
+        requested_role: 'MENTOR',
         status: 'PENDING',
         registration_number: '',
         notes: '',
@@ -248,17 +248,17 @@ describe('Authentication Pages', () => {
     fireEvent.click(screen.getByRole('button', { name: /create account/i }));
     expect(await screen.findByText(/please fix the highlighted fields/i)).toBeInTheDocument();
 
-    // Select MODERATOR role
+    // Select MENTOR role
     fireEvent.change(screen.getByLabelText(/institutional role/i), {
-      target: { value: 'MODERATOR' },
+      target: { value: 'MENTOR' },
     });
-    expect(screen.getByText(/admin approval required:/i)).toBeInTheDocument();
+    expect(screen.getByText(/approval required:/i)).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText(/first name/i), { target: { value: 'Morgan' } });
     fireEvent.change(screen.getByLabelText(/last name/i), { target: { value: 'Lee' } });
-    fireEvent.change(screen.getByLabelText(/^username/i), { target: { value: 'new_mod' } });
+    fireEvent.change(screen.getByLabelText(/^username/i), { target: { value: 'new_mentor' } });
     fireEvent.change(screen.getByLabelText(/institutional email/i), {
-      target: { value: 'new_mod@alpha.edu' },
+      target: { value: 'new_mentor@aust.edu' },
     });
     fireEvent.change(screen.getByLabelText(/^password$/i), {
       target: { value: 'StrongPassword123!' },

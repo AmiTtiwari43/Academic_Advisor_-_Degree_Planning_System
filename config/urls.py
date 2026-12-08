@@ -7,8 +7,11 @@ from django.urls import include, path, re_path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from accounts.views import (
+    AdvisorAssignmentDetailView,
     AdvisorAssignmentListView,
     CurriculumManageTestStubView,
+    GovernanceUserDetailView,
+    GovernanceUserListCreateView,
     LoginView,
     LogoutView,
     PasswordResetConfirmView,
@@ -51,6 +54,26 @@ urlpatterns = [
         SignUpRequestRejectView.as_view(),
         name="auth-signup-request-reject",
     ),
+    path(
+        "api/auth/admin/users/",
+        GovernanceUserListCreateView.as_view(mentors_only=False),
+        name="auth-admin-users",
+    ),
+    path(
+        "api/auth/admin/users/<uuid:membership_id>/",
+        GovernanceUserDetailView.as_view(mentors_only=False),
+        name="auth-admin-user-detail",
+    ),
+    path(
+        "api/auth/hod/mentors/",
+        GovernanceUserListCreateView.as_view(mentors_only=True),
+        name="auth-hod-mentors",
+    ),
+    path(
+        "api/auth/hod/mentors/<uuid:membership_id>/",
+        GovernanceUserDetailView.as_view(mentors_only=True),
+        name="auth-hod-mentor-detail",
+    ),
     path("api/auth/me/", UserMeView.as_view(), name="auth-me"),
     path("api/auth/profile/", UserProfileView.as_view(), name="auth-profile"),
     path(
@@ -80,6 +103,11 @@ urlpatterns = [
         "api/advising/assignments/",
         AdvisorAssignmentListView.as_view(),
         name="advising-assignments",
+    ),
+    path(
+        "api/advising/assignments/<uuid:pk>/",
+        AdvisorAssignmentDetailView.as_view(),
+        name="advising-assignment-detail",
     ),
     path(
         "api/curriculum/manage-test/",

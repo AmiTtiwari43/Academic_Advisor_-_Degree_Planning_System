@@ -79,7 +79,7 @@ const ALL_NAV_ITEMS: NavItem[] = [
   },
   {
     to: '/admin',
-    label: 'Institution Admin',
+    label: 'Admin Directory & CRUD',
     icon: <ShieldCheck size={20} />,
     allowedUnifiedRoles: ['MODERATOR'],
   },
@@ -97,10 +97,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isMobileOpen,
   onMobileClose,
 }) => {
-  const { unifiedRole } = useAuth();
+  const { unifiedRole, activeRole, user } = useAuth();
   const role: UnifiedRole = unifiedRole || 'STUDENT';
+  const canOpenAdminDirectory =
+    activeRole === 'ADMIN' || activeRole === 'COORDINATOR' || Boolean(user?.is_superuser);
 
   const visibleNavItems = ALL_NAV_ITEMS.filter((item) => {
+    if (item.to === '/admin') {
+      return canOpenAdminDirectory;
+    }
     return item.allowedUnifiedRoles.includes(role);
   });
 

@@ -138,3 +138,74 @@ class RiskAcknowledgment(TenantModel):
         if self.risk_profile and not self.institution_id:
             self.institution = self.risk_profile.institution
         super().save(*args, **kwargs)
+
+
+class CurriculumRectificationStatus(models.TextChoices):
+    PENDING = "PENDING", "Pending Review"
+    ADDRESSED = "ADDRESSED", "Addressed by Student/Mentor"
+    RESOLVED = "RESOLVED", "Resolved & Verified"
+    DISMISSED = "DISMISSED", "Dismissed"
+
+
+class CurriculumRectification(TenantModel):
+    """
+    HOD / Coordinator suggested curriculum change or rectification attached to a
+    student's academic record and optional degree plan / curriculum version.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    student_record = models.ForeignKey(
+        "academic_records.StudentRecord",
+        on_delete=models.CASCADE,
+        related_name="curriculum_rectifications",
+    )
+    plan = models.ForeignKey(
+        "planning.Plan",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="curriculum_rectifications",
+    )
+    curriculum_version = models.ForeignKey(
+        "curriculum.CurriculumVersion",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="curriculum_rectifications",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="created_rectifications",
+    )
+    title = models.CharField(max_length=200)
+    suggestion = models.TextField()
+    status = models.CharField(
+        max_length=24,
+        choices=CurriculumRectificationStatus.choices,
+        default=CurriculumRectificationStatus.PENDING,
+        db_index=True,
+    )
+    resolution_note = models.TextField(blank=True, default="")
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="resolved_rectifications",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Curriculum Rectification"
+        verbose_name_plural = "Curriculum Rectifications"
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"Rectification({self.student_record.student.username}: {self.title} [{self.status}])"
+
+    def save(self, *args, **kwargs) -> None:
+        if self.student_record and not self.institution_id:
+            self.institution = self.student_record.institution
+        super().save(*args, **kwargs)

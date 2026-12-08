@@ -12,6 +12,7 @@ import { ForgotPasswordPage } from '../routes/ForgotPasswordPage';
 import { ResetPasswordPage } from '../routes/ResetPasswordPage';
 import { AccessDeniedPage } from '../routes/AccessDeniedPage';
 import { DashboardPage } from '../routes/DashboardPage';
+import { AdminDashboardPage } from '../routes/AdminDashboardPage';
 import { CurriculumWorkspacePage } from '../routes/CurriculumWorkspacePage';
 import { DegreePlannerPage } from '../routes/DegreePlannerPage';
 import { DegreeAuditPage } from '../routes/DegreeAuditPage';
@@ -109,7 +110,7 @@ export const App: React.FC = () => {
                   path="/admin"
                   element={
                     <RoleRoute allowedRoles={['MODERATOR']}>
-                      <DashboardPage />
+                      <AdminDashboardPage />
                     </RoleRoute>
                   }
                 />

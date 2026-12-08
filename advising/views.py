@@ -10,15 +10,20 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from academic_records.models import StudentRecord
-from accounts.models import Role
+from accounts.models import AdvisorAssignment, Role
 from accounts.permissions import (
     MENTOR_ROLES,
     MODERATOR_ROLES,
     can_view_student_record,
     get_user_roles_for_institution,
 )
-from advising.models import RiskAcknowledgment
+from advising.models import (
+    CurriculumRectification,
+    CurriculumRectificationStatus,
+    RiskAcknowledgment,
+)
 from advising.serializers import (
+    CurriculumRectificationSerializer,
     InstitutionRiskSummarySerializer,
     RiskAcknowledgmentSerializer,
     RiskEvaluationResultSerializer,
@@ -248,4 +253,105 @@ class RiskAcknowledgmentViewSet(viewsets.ModelViewSet):
 
     def perform_destroy(self, instance: RiskAcknowledgment) -> None:
         self._check_acknowledgment_mutation_permission(instance)
+        instance.delete()
+
+
+class CurriculumRectificationViewSet(viewsets.ModelViewSet):
+    """
+    HOD/Coordinator/Admin CRUD for suggesting student curriculum changes & rectifications.
+    Assigned Mentors and Students may view relevant suggestions and mark them ADDRESSED.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = CurriculumRectificationSerializer
+    queryset = CurriculumRectification.objects.all()
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False) or not self.request.user.is_authenticated:
+            return CurriculumRectification.objects.none()
+
+        institution = _get_active_institution(self.request)
+        roles = get_user_roles_for_institution(self.request.user, institution)
+
+        qs = CurriculumRectification.objects.filter(institution=institution).select_related(
+            "student_record__student",
+            "student_record__student__profile",
+            "student_record__programme",
+            "created_by",
+            "resolved_by",
+        )
+
+        student_record_id = self.request.query_params.get("student_record")
+        if student_record_id:
+            qs = qs.filter(student_record_id=student_record_id)
+
+        if self.request.user.is_superuser or any(r in roles for r in MODERATOR_ROLES):
+            return qs
+
+        if any(r in roles for r in MENTOR_ROLES):
+            advisee_ids = AdvisorAssignment.objects.filter(
+                institution=institution,
+                advisor__user=self.request.user,
+                is_active=True,
+            ).values_list("student__user_id", flat=True)
+            return qs.filter(student_record__student_id__in=advisee_ids)
+
+        if Role.STUDENT in roles:
+            return qs.filter(student_record__student=self.request.user)
+
+        return CurriculumRectification.objects.none()
+
+    def _is_hod_or_governance(self, user, institution) -> bool:
+        if user.is_superuser:
+            return True
+        roles = get_user_roles_for_institution(user, institution)
+        return any(r in roles for r in [Role.HOD, Role.COORDINATOR, Role.ADMIN, Role.MODERATOR])
+
+    def perform_create(self, serializer: CurriculumRectificationSerializer) -> None:
+        institution = _get_active_institution(self.request)
+        if not self._is_hod_or_governance(self.request.user, institution):
+            raise PermissionDenied(
+                "Only HODs, Coordinators, or Administrators can issue curriculum rectification suggestions."
+            )
+        student_record = serializer.validated_data["student_record"]
+        if student_record.institution_id != institution.id:
+            raise PermissionDenied("Student record does not belong to this institution.")
+        serializer.save(institution=institution, created_by=self.request.user)
+
+    def perform_update(self, serializer: CurriculumRectificationSerializer) -> None:
+        instance = serializer.instance
+        user = self.request.user
+        is_gov = self._is_hod_or_governance(user, instance.institution)
+
+        if not is_gov:
+            # Mentors/Students on the record can only mark ADDRESSED and attach a resolution_note
+            if not can_view_student_record(
+                user, instance.student_record.student, instance.institution
+            ):
+                raise PermissionDenied("You do not have permission to update this rectification.")
+            allowed_keys = {"status", "resolution_note"}
+            if any(k not in allowed_keys for k in serializer.validated_data.keys()):
+                raise PermissionDenied(
+                    "Only HODs, Coordinators, or Administrators may edit rectification title or suggestion text."
+                )
+            new_status = serializer.validated_data.get("status")
+            if new_status and new_status != CurriculumRectificationStatus.ADDRESSED:
+                raise PermissionDenied(
+                    "Mentors and Students may only mark suggestions as ADDRESSED."
+                )
+
+        new_status = serializer.validated_data.get("status")
+        resolved_by = instance.resolved_by
+        if new_status in (
+            CurriculumRectificationStatus.RESOLVED,
+            CurriculumRectificationStatus.ADDRESSED,
+        ):
+            resolved_by = user
+        serializer.save(resolved_by=resolved_by)
+
+    def perform_destroy(self, instance: CurriculumRectification) -> None:
+        if not self._is_hod_or_governance(self.request.user, instance.institution):
+            raise PermissionDenied(
+                "Only HODs, Coordinators, or Administrators can delete curriculum rectifications."
+            )
         instance.delete()

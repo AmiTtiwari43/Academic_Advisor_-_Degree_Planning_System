@@ -100,7 +100,7 @@ export const AppLayout: React.FC = () => {
             <div className={styles.institutionContext}>
               <span className={styles.instLabel}>Active Institution</span>
               <span className={styles.instName}>
-                {activeMembership?.institution_name || 'Metropolitan State University'}
+                {activeMembership?.institution_name || 'Aurelia University of Science & Technology'}
               </span>
             </div>
           </div>

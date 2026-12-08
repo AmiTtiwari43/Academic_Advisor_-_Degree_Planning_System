@@ -2,6 +2,7 @@ from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from advising.views import (
+    CurriculumRectificationViewSet,
     InstitutionRiskSummaryView,
     PlanRiskView,
     RiskAcknowledgmentViewSet,
@@ -11,6 +12,7 @@ from advising.views import (
 
 router = DefaultRouter()
 router.register(r"advising/risks/acknowledgments", RiskAcknowledgmentViewSet, basename="risk-acknowledgment")
+router.register(r"advising/rectifications", CurriculumRectificationViewSet, basename="curriculum-rectification")
 
 urlpatterns = [
     path("advising/students/<str:student_id>/risk/", StudentRiskProfileView.as_view(), name="student-risk-profile"),

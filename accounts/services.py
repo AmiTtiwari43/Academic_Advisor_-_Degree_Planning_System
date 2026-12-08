@@ -27,10 +27,19 @@ from accounts.validators import (
     validate_person_name,
     validate_phone_number,
     validate_preferred_name,
+    validate_registration_number,
+    validate_username_identifier,
 )
 from institutions.models import Institution
 
-APPROVAL_REQUIRED_SIGNUP_ROLES = {Role.MODERATOR, Role.HOD}
+# Every non-student role requires Admin or Coordinator approval before sign-in
+APPROVAL_REQUIRED_SIGNUP_ROLES = {
+    Role.ADVISOR,
+    Role.MENTOR,
+    Role.COORDINATOR,
+    Role.HOD,
+    Role.MODERATOR,
+}
 ALLOWED_SIGNUP_ROLES = {
     Role.STUDENT,
     Role.ADVISOR,
@@ -39,6 +48,7 @@ ALLOWED_SIGNUP_ROLES = {
     Role.HOD,
     Role.MODERATOR,
 }
+MAX_STUDENTS_PER_MENTOR = 10
 REGISTRATION_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$")
 
 
@@ -260,20 +270,45 @@ def assign_advisor(
     institution: Institution,
     advisor_membership: InstitutionMembership,
     student_membership: InstitutionMembership,
+    replace_existing: bool = False,
 ) -> AdvisorAssignment:
     """
-    Creates an advising relationship within the specified institution.
+    Creates an advising / mentoring relationship within the specified institution.
+    Enforces a strict maximum of 10 active students per mentor.
     """
     if advisor_membership.institution_id != institution.id:
-        raise ValidationError("Advisor does not belong to the institution.")
+        raise ValidationError("Mentor does not belong to the institution.")
     if student_membership.institution_id != institution.id:
         raise ValidationError("Student does not belong to the institution.")
-    if advisor_membership.role != Role.ADVISOR:
-        raise ValidationError("Assigned advisor must have ADVISOR role.")
+    if advisor_membership.role not in [Role.ADVISOR, Role.MENTOR]:
+        raise ValidationError("Assigned mentor must have MENTOR or ADVISOR role.")
+    if not advisor_membership.is_active:
+        raise ValidationError("Assigned mentor account must be active.")
     if student_membership.role != Role.STUDENT:
         raise ValidationError("Assigned student must have STUDENT role.")
     if advisor_membership.user_id == student_membership.user_id:
-        raise ValidationError("Cannot assign advisor to themselves.")
+        raise ValidationError("Cannot assign mentor to themselves.")
+
+    active_count = (
+        AdvisorAssignment.objects.filter(
+            institution=institution,
+            advisor=advisor_membership,
+            is_active=True,
+        )
+        .exclude(student=student_membership)
+        .count()
+    )
+    if active_count >= MAX_STUDENTS_PER_MENTOR:
+        raise ValidationError(
+            f"Mentor limit reached: a mentor can be assigned at most {MAX_STUDENTS_PER_MENTOR} active students."
+        )
+
+    if replace_existing:
+        AdvisorAssignment.objects.filter(
+            institution=institution,
+            student=student_membership,
+            is_active=True,
+        ).exclude(advisor=advisor_membership).update(is_active=False)
 
     assignment, _ = AdvisorAssignment.objects.update_or_create(
         institution=institution,
@@ -416,29 +451,47 @@ def register_user(
 
 @transaction.atomic
 def approve_signup_request(
-    signup_request: SignUpRequest, admin_user: User, review_notes: str = ""
+    signup_request: SignUpRequest,
+    admin_user: User,
+    review_notes: str = "",
+    assign_role: Optional[str] = None,
 ) -> SignUpRequest:
     """
-    Approves a pending Moderator or HOD sign-up request, activating the user and membership.
+    Approves a pending non-student sign-up request, activating the user and membership.
+    Admins/Coordinators may approve them directly as Mentor/Faculty or promote to HOD.
     """
     if signup_request.status != SignUpRequestStatus.PENDING:
         raise ValidationError(
             f"Sign-up request has already been {signup_request.status.lower()}."
         )
 
+    target_role = (assign_role or signup_request.requested_role).strip().upper()
+    if target_role == Role.ADMIN:
+        raise ValidationError("Cannot approve a sign-up request into ADMIN role.")
+
     user = signup_request.user
     user.is_active = True
     user.save(update_fields=["is_active"])
 
-    membership, created = InstitutionMembership.objects.get_or_create(
+    existing_mem = InstitutionMembership.objects.filter(
         user=user,
         institution=signup_request.institution,
         role=signup_request.requested_role,
-        defaults={"is_active": True},
-    )
-    if not created and not membership.is_active:
-        membership.is_active = True
-        membership.save(update_fields=["is_active"])
+    ).first()
+    if existing_mem and existing_mem.role != target_role:
+        existing_mem.role = target_role
+        existing_mem.is_active = True
+        existing_mem.save(update_fields=["role", "is_active"])
+    else:
+        membership, created = InstitutionMembership.objects.get_or_create(
+            user=user,
+            institution=signup_request.institution,
+            role=target_role,
+            defaults={"is_active": True},
+        )
+        if not created and not membership.is_active:
+            membership.is_active = True
+            membership.save(update_fields=["is_active"])
 
     signup_request.status = SignUpRequestStatus.APPROVED
     signup_request.reviewed_by = admin_user
@@ -455,7 +508,7 @@ def reject_signup_request(
     signup_request: SignUpRequest, admin_user: User, review_notes: str = ""
 ) -> SignUpRequest:
     """
-    Rejects a pending Moderator or HOD sign-up request, keeping the account inactive.
+    Rejects a pending sign-up request, keeping the account inactive.
     """
     if signup_request.status != SignUpRequestStatus.PENDING:
         raise ValidationError(
@@ -476,3 +529,196 @@ def reject_signup_request(
         update_fields=["status", "reviewed_by", "reviewed_at", "review_notes", "updated_at"]
     )
     return signup_request
+
+
+@transaction.atomic
+def create_institutional_user(
+    *,
+    institution: Institution,
+    username: str,
+    email: str,
+    password: str,
+    first_name: str,
+    last_name: str,
+    role: str,
+    phone_number: str = "",
+    preferred_name: str = "",
+    registration_number: str = "",
+    is_active: bool = True,
+) -> tuple[User, InstitutionMembership]:
+    """
+    Creates an institutional user account directly from Admin/Coordinator/HOD controls.
+    """
+    clean_username = validate_username_identifier(username)
+    clean_email = validate_email_address(email)
+    clean_first = validate_person_name(first_name, "First name")
+    clean_last = validate_person_name(last_name, "Last name")
+    clean_pref = validate_preferred_name(preferred_name) if preferred_name else f"{clean_first} {clean_last}".strip()
+    clean_phone = validate_phone_number(phone_number)
+    clean_reg = validate_registration_number(registration_number).upper()
+    clean_role = role.strip().upper()
+
+    if clean_role not in {
+        Role.COORDINATOR,
+        Role.HOD,
+        Role.MENTOR,
+        Role.ADVISOR,
+        Role.MODERATOR,
+        Role.STUDENT,
+    }:
+        raise ValidationError("Invalid institutional role specified.")
+
+    if User.objects.filter(username__iexact=clean_username).exists():
+        raise ValidationError("An account with this username already exists.")
+    if User.objects.filter(email__iexact=clean_email).exists():
+        raise ValidationError("An account with this institutional email already exists.")
+    if clean_reg and UserProfile.objects.filter(registration_number__iexact=clean_reg).exists():
+        raise ValidationError("This registration number is already in use.")
+
+    temp_user = User(username=clean_username, email=clean_email, first_name=clean_first, last_name=clean_last)
+    validate_password(password, user=temp_user)
+
+    user = User.objects.create_user(
+        username=clean_username,
+        email=clean_email,
+        password=password,
+        first_name=clean_first,
+        last_name=clean_last,
+        is_staff=clean_role in [Role.COORDINATOR, Role.HOD, Role.MODERATOR, Role.ADVISOR, Role.MENTOR],
+        is_active=is_active,
+    )
+    membership = InstitutionMembership.objects.create(
+        institution=institution,
+        user=user,
+        role=clean_role,
+        is_active=is_active,
+    )
+    profile = UserProfile.objects.create(
+        user=user,
+        phone_number=clean_phone,
+        preferred_name=clean_pref,
+        registration_number=clean_reg,
+    )
+    if not profile.registration_number:
+        profile.get_or_generate_registration_number()
+
+    if clean_role == Role.STUDENT:
+        from academic_records.models import AcademicTerm, StudentRecord, StudentRecordStatus
+        from curriculum.models import CurriculumStatus, CurriculumVersion
+
+        published_cv = (
+            CurriculumVersion.objects.filter(
+                institution=institution, status=CurriculumStatus.PUBLISHED
+            )
+            .select_related("programme")
+            .first()
+        )
+        active_term = AcademicTerm.objects.filter(
+            institution=institution, is_active=True
+        ).first() or AcademicTerm.objects.filter(institution=institution).first()
+        if published_cv and active_term:
+            StudentRecord.objects.get_or_create(
+                institution=institution,
+                student=user,
+                programme=published_cv.programme,
+                defaults={
+                    "pinned_curriculum": published_cv,
+                    "enrollment_term": active_term,
+                    "status": StudentRecordStatus.ACTIVE,
+                },
+            )
+
+    return user, membership
+
+
+@transaction.atomic
+def update_institutional_user(
+    *,
+    membership: InstitutionMembership,
+    first_name: Optional[str] = None,
+    last_name: Optional[str] = None,
+    preferred_name: Optional[str] = None,
+    email: Optional[str] = None,
+    phone_number: Optional[str] = None,
+    registration_number: Optional[str] = None,
+    role: Optional[str] = None,
+    is_active: Optional[bool] = None,
+) -> InstitutionMembership:
+    """
+    Updates profile details, role promotion/demotion, or active status (revoke/restore).
+    """
+    user = membership.user
+    profile, _ = UserProfile.objects.get_or_create(user=user)
+
+    user_fields = []
+    if first_name is not None:
+        user.first_name = validate_person_name(first_name, "First name")
+        user_fields.append("first_name")
+    if last_name is not None:
+        user.last_name = validate_person_name(last_name, "Last name")
+        user_fields.append("last_name")
+    if email is not None:
+        clean_email = validate_email_address(email)
+        if User.objects.filter(email__iexact=clean_email).exclude(pk=user.pk).exists():
+            raise ValidationError("An account with this institutional email already exists.")
+        user.email = clean_email
+        user_fields.append("email")
+    if is_active is not None:
+        user.is_active = is_active
+        user_fields.append("is_active")
+    if user_fields:
+        user.save(update_fields=user_fields)
+
+    if preferred_name is not None:
+        profile.preferred_name = validate_preferred_name(preferred_name)
+    if phone_number is not None:
+        profile.phone_number = validate_phone_number(phone_number)
+    if registration_number is not None:
+        clean_reg = validate_registration_number(registration_number).upper()
+        if (
+            clean_reg
+            and UserProfile.objects.filter(registration_number__iexact=clean_reg)
+            .exclude(pk=profile.pk)
+            .exists()
+        ):
+            raise ValidationError("This registration number is already assigned to another account.")
+        profile.registration_number = clean_reg
+    profile.save()
+
+    mem_fields = []
+    if role is not None and role.strip().upper() != membership.role:
+        clean_role = role.strip().upper()
+        if clean_role not in {
+            Role.COORDINATOR,
+            Role.HOD,
+            Role.MENTOR,
+            Role.ADVISOR,
+            Role.MODERATOR,
+            Role.STUDENT,
+        }:
+            raise ValidationError("Invalid role transition.")
+        membership.role = clean_role
+        mem_fields.append("role")
+    if is_active is not None and is_active != membership.is_active:
+        membership.is_active = is_active
+        mem_fields.append("is_active")
+    if mem_fields:
+        membership.save(update_fields=mem_fields)
+
+    if is_active is False:
+        invalidate_user_sessions(user)
+
+    return membership
+
+
+@transaction.atomic
+def delete_institutional_user(membership: InstitutionMembership) -> None:
+    """
+    Removes an institutional user membership and user account safely.
+    """
+    user = membership.user
+    invalidate_user_sessions(user)
+    other_memberships = InstitutionMembership.objects.filter(user=user).exclude(pk=membership.pk).exists()
+    membership.delete()
+    if not other_memberships and not user.is_superuser:
+        user.delete()

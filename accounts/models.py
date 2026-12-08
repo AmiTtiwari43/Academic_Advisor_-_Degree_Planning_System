@@ -127,12 +127,26 @@ class AdvisorAssignment(TenantModel):
                 raise ValidationError("Advisor must belong to the assigned institution.")
             if self.student.institution_id != self.institution_id:
                 raise ValidationError("Student must belong to the assigned institution.")
-            if self.advisor.role != Role.ADVISOR:
-                raise ValidationError("Assigned advisor must possess the ADVISOR role.")
+            if self.advisor.role not in [Role.ADVISOR, Role.MENTOR]:
+                raise ValidationError("Assigned mentor must possess the ADVISOR or MENTOR role.")
             if self.student.role != Role.STUDENT:
                 raise ValidationError("Assigned student must possess the STUDENT role.")
             if self.advisor.user_id == self.student.user_id:
-                raise ValidationError("A user cannot be assigned as advisor to themselves.")
+                raise ValidationError("A user cannot be assigned as mentor to themselves.")
+            if self.is_active:
+                active_count = (
+                    AdvisorAssignment.objects.filter(
+                        institution_id=self.institution_id,
+                        advisor_id=self.advisor_id,
+                        is_active=True,
+                    )
+                    .exclude(student_id=self.student_id)
+                    .count()
+                )
+                if active_count >= 10:
+                    raise ValidationError(
+                        "A mentor cannot be assigned more than 10 active students."
+                    )
 
     def save(self, *args, **kwargs):
         self.full_clean()

@@ -177,7 +177,7 @@ export const ProfilePage: React.FC = () => {
               <span className={styles.username}>@{profile?.username || user?.username}</span>
               <div className={styles.instTag}>
                 <Building2 size={14} />
-                <span>{profile?.institution_name || 'Metropolitan State University'}</span>
+                <span>{profile?.institution_name || 'Aurelia University of Science & Technology'}</span>
               </div>
             </div>
           </div>

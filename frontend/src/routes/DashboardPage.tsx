@@ -30,8 +30,9 @@ import {
   Skeleton,
 } from '../components';
 import { authApi } from '../api/auth';
-import { SignUpRequestItem } from '../types';
+import { CurriculumRectificationItem, SignUpRequestItem } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { HodGovernancePanel } from '../components/advising/HodGovernancePanel';
 import {
   academicRecordsApi,
   StudentRecord,
@@ -98,6 +99,7 @@ export const DashboardPage: React.FC = () => {
   const [termActive, setTermActive] = useState<boolean>(true);
   const [isSubmittingTerm, setIsSubmittingTerm] = useState(false);
   const [signUpRequests, setSignUpRequests] = useState<SignUpRequestItem[]>([]);
+  const [rectifications, setRectifications] = useState<CurriculumRectificationItem[]>([]);
 
   const addToast = (toast: Omit<ToastProps, 'onClose' | 'id'>) => {
     const id = Math.random().toString(36).substring(2, 9);
@@ -148,20 +150,28 @@ export const DashboardPage: React.FC = () => {
         if (records && records.length > 0) {
           const rec = records[0];
           setStudentRecord(rec);
-          const [audit, transcript] = await Promise.all([
+          const [audit, transcript, rects] = await Promise.all([
             academicRecordsApi.getStudentRecordAudit(rec.id).catch(() => null),
             academicRecordsApi.getStudentRecordTranscript(rec.id).catch(() => []),
+            typeof advisingApi.fetchRectifications === 'function'
+              ? advisingApi.fetchRectifications(rec.id).catch(() => [])
+              : Promise.resolve([]),
           ]);
           setDegreeAudit(audit);
           setTranscriptEntries(transcript);
+          setRectifications(Array.isArray(rects) ? rects : []);
         }
       } else if (currentRole === 'ADVISOR' || currentRole === 'MENTOR') {
-        const [queue, advisees] = await Promise.all([
+        const [queue, advisees, rects] = await Promise.all([
           advisingApi.fetchQueue().catch(() => []),
           academicRecordsApi.getStudentRecords().catch(() => []),
+          typeof advisingApi.fetchRectifications === 'function'
+            ? advisingApi.fetchRectifications().catch(() => [])
+            : Promise.resolve([]),
         ]);
         setReviewQueue(queue);
         setAdviseeRecords(advisees);
+        setRectifications(Array.isArray(rects) ? rects : []);
       } else if (currentRole === 'COORDINATOR') {
         const [progs, crs, queue, advisees] = await Promise.all([
           curriculumApi.getProgrammes().catch(() => []),
@@ -714,6 +724,74 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
+        {rectifications.length > 0 && (
+          <div className={styles.cardContainer} style={{ marginTop: '20px' }}>
+            <div className={styles.cardHeader}>
+              <div>
+                <h3 className={styles.cardTitle}>HOD Curriculum Suggestions &amp; Rectifications</h3>
+                <span className={styles.cardSubtitle}>
+                  Suggested sequence improvements and rectifications from your Head of Department
+                </span>
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {rectifications.map((rect) => (
+                <div
+                  key={rect.id}
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '8px',
+                    border: '1px solid #E2E8F0',
+                    backgroundColor: '#F8FAFC',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '12px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: '0.92rem', color: '#0F172A' }}>
+                      {rect.title}{' '}
+                      <Badge
+                        variant={rect.status === 'RESOLVED' ? 'success' : rect.status === 'ADDRESSED' ? 'teal' : 'warning'}
+                        size="sm"
+                      >
+                        {rect.status}
+                      </Badge>
+                    </div>
+                    <p style={{ margin: '4px 0 0', fontSize: '0.84rem', color: '#475569' }}>
+                      {rect.suggestion}
+                    </p>
+                  </div>
+                  {rect.status === 'PENDING' && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        const updated = await advisingApi.updateRectification(rect.id, {
+                          status: 'ADDRESSED',
+                          resolution_note: 'Reviewed and addressed in planner.',
+                        });
+                        setRectifications((prev) =>
+                          prev.map((item) => (item.id === updated.id ? updated : item))
+                        );
+                        addToast({
+                          type: 'success',
+                          title: 'Marked Addressed',
+                          message: `${rect.title} marked addressed.`,
+                        });
+                      }}
+                    >
+                      Mark Addressed
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Advisor Consultation Dialog */}
         <Dialog
           isOpen={isConsultationOpen}
@@ -1014,6 +1092,69 @@ export const DashboardPage: React.FC = () => {
             caption="Assigned students overview"
           />
         </div>
+
+        {rectifications.length > 0 && (
+          <div className={styles.cardContainer}>
+            <div className={styles.cardHeader}>
+              <div>
+                <h3 className={styles.cardTitle}>HOD Curriculum Suggestions &amp; Rectifications</h3>
+                <span className={styles.cardSubtitle}>
+                  Directives from HOD on assigned students&apos; plans and curricula
+                </span>
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {rectifications.map((rect) => (
+                <div
+                  key={rect.id}
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '8px',
+                    border: '1px solid #E2E8F0',
+                    backgroundColor: '#F8FAFC',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '12px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: '0.92rem' }}>
+                      {rect.student_name}: {rect.title}{' '}
+                      <Badge
+                        variant={rect.status === 'RESOLVED' ? 'success' : rect.status === 'ADDRESSED' ? 'teal' : 'warning'}
+                        size="sm"
+                      >
+                        {rect.status}
+                      </Badge>
+                    </div>
+                    <p style={{ margin: '4px 0 0', fontSize: '0.84rem', color: '#475569' }}>
+                      {rect.suggestion}
+                    </p>
+                  </div>
+                  {rect.status === 'PENDING' && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        const updated = await advisingApi.updateRectification(rect.id, {
+                          status: 'ADDRESSED',
+                          resolution_note: 'Addressed by Mentor.',
+                        });
+                        setRectifications((prev) =>
+                          prev.map((item) => (item.id === updated.id ? updated : item))
+                        );
+                      }}
+                    >
+                      Mark Addressed
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -1086,6 +1227,14 @@ export const DashboardPage: React.FC = () => {
           breadcrumbs={[{ label: 'Academic Workspace' }, { label: 'Coordinator Overview' }]}
           actions={
             <div className={styles.headerActions}>
+              <Button
+                variant="outline"
+                size="sm"
+                leftIcon={<ShieldCheck size={14} />}
+                onClick={() => navigate('/admin')}
+              >
+                Admin Governance Directory
+              </Button>
               <Button
                 variant="primary"
                 size="sm"
@@ -1408,6 +1557,12 @@ export const DashboardPage: React.FC = () => {
             </div>
           </div>
         </div>
+
+        <HodGovernancePanel
+          institutionId={activeMembership?.institution_id}
+          adviseeRecords={adviseeRecords}
+          onNotify={addToast}
+        />
       </div>
     );
   }
@@ -1677,6 +1832,16 @@ export const DashboardPage: React.FC = () => {
             Operational
           </Badge>
         }
+        actions={
+          <Button
+            variant="primary"
+            size="sm"
+            leftIcon={<Users size={14} />}
+            onClick={() => navigate('/admin')}
+          >
+            Open Separate Admin Data Dashboard
+          </Button>
+        }
       />
 
       {/* 4 Metric Cards */}
@@ -1684,10 +1849,10 @@ export const DashboardPage: React.FC = () => {
         <div className={styles.metricCard}>
           <span className={styles.metricLabel}>Tenant Institution</span>
           <span className={styles.metricValue} style={{ fontSize: '1.25rem' }}>
-            {activeMembership?.institution_code || 'MSU'}
+            {activeMembership?.institution_code || 'AUST'}
           </span>
           <span className={styles.metricMeta}>
-            {activeMembership?.institution_name || 'Metropolitan State University'}
+            {activeMembership?.institution_name || 'Aurelia University of Science & Technology'}
           </span>
         </div>
 

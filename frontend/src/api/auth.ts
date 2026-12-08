@@ -1,6 +1,12 @@
 import { apiClient } from './client';
 import {
+  AdvisorAssignmentItem,
+  GovernanceCreateUserPayload,
+  GovernanceUpdateUserPayload,
+  GovernanceUserItem,
+  GovernanceUsersResponse,
   InstitutionSummary,
+  Role,
   SignUpPayload,
   SignUpRequestItem,
   SignUpResponse,
@@ -55,13 +61,52 @@ export const authApi = {
       params: { status: statusFilter },
     }),
 
-  approveSignUpRequest: (id: string, reviewNotes = '') =>
+  approveSignUpRequest: (id: string, reviewNotes = '', assignRole?: Role) =>
     apiClient.post<SignUpRequestItem>(`/api/auth/signup-requests/${id}/approve/`, {
       review_notes: reviewNotes,
+      ...(assignRole ? { assign_role: assignRole } : {}),
     }),
 
   rejectSignUpRequest: (id: string, reviewNotes = '') =>
     apiClient.post<SignUpRequestItem>(`/api/auth/signup-requests/${id}/reject/`, {
       review_notes: reviewNotes,
     }),
+
+  getGovernanceUsers: () =>
+    apiClient.get<GovernanceUsersResponse>('/api/auth/admin/users/'),
+
+  createGovernanceUser: (payload: GovernanceCreateUserPayload) =>
+    apiClient.post<GovernanceUserItem>('/api/auth/admin/users/', payload),
+
+  updateGovernanceUser: (membershipId: string, payload: GovernanceUpdateUserPayload) =>
+    apiClient.patch<GovernanceUserItem>(`/api/auth/admin/users/${membershipId}/`, payload),
+
+  deleteGovernanceUser: (membershipId: string) =>
+    apiClient.delete<void>(`/api/auth/admin/users/${membershipId}/`),
+
+  getHodMentors: () =>
+    apiClient.get<GovernanceUserItem[]>('/api/auth/hod/mentors/'),
+
+  createHodMentor: (payload: GovernanceCreateUserPayload) =>
+    apiClient.post<GovernanceUserItem>('/api/auth/hod/mentors/', payload),
+
+  updateHodMentor: (membershipId: string, payload: GovernanceUpdateUserPayload) =>
+    apiClient.patch<GovernanceUserItem>(`/api/auth/hod/mentors/${membershipId}/`, payload),
+
+  deleteHodMentor: (membershipId: string) =>
+    apiClient.delete<void>(`/api/auth/hod/mentors/${membershipId}/`),
+
+  getAdvisorAssignments: () =>
+    apiClient.get<AdvisorAssignmentItem[]>('/api/advising/assignments/'),
+
+  createAdvisorAssignment: (payload: {
+    institution?: string;
+    advisor: string;
+    student?: string;
+    student_record?: string;
+    replace_existing?: boolean;
+  }) => apiClient.post<AdvisorAssignmentItem>('/api/advising/assignments/', payload),
+
+  deleteAdvisorAssignment: (id: string) =>
+    apiClient.delete<void>(`/api/advising/assignments/${id}/`),
 };

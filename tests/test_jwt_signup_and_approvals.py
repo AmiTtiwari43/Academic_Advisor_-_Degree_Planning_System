@@ -36,7 +36,7 @@ def signup_auth_setup(db):
         end_date=datetime.date(2026, 12, 15),
     )
     prog_a = Programme.objects.create(institution=inst_a, code="CS-BS", name="B.S. Computer Science")
-    CurriculumVersion.objects.create(
+    cv_a = CurriculumVersion.objects.create(
         institution=inst_a,
         programme=prog_a,
         version_number=1,
@@ -59,6 +59,7 @@ def signup_auth_setup(db):
         "inst_b": inst_b,
         "term_a": term_a,
         "prog_a": prog_a,
+        "cv_a": cv_a,
         "admin_a": admin_a,
         "mod_a": mod_a,
         "admin_b": admin_b,
@@ -418,4 +419,213 @@ def test_field_validations_across_signup_signin_and_profile(signup_auth_setup):
     )
     assert valid_profile.status_code == status.HTTP_200_OK
     assert valid_profile.json()["phone_number"] == "+1 (555) 234-5678"
+
+
+@pytest.mark.django_db
+def test_faculty_approval_coordinator_limits_hod_ten_cap_and_rectifications(signup_auth_setup):
+    """
+    Verify hierarchical university governance:
+    - All non-student roles (Mentor/Advisor/Coordinator/HOD/Moderator) require approval.
+    - Coordinator can act like Admin (approve as Mentor or HOD, revoke, CRUD faculty/students)
+      EXCEPT modifying or removing Coordinators.
+    - HOD can do CRUD on Mentors, assign up to 10 students per mentor (11th rejected),
+      and create/update/delete CurriculumRectification directives.
+    - Approved Mentors can access & manage assigned students' records and plans.
+    """
+    from academic_records.models import StudentRecordStatus
+    from advising.models import CurriculumRectification
+
+    inst_a = signup_auth_setup["inst_a"]
+    admin_a = signup_auth_setup["admin_a"]
+
+    # Create Coordinator + HOD in inst_a
+    coord_user = User.objects.create_user(
+        username="coord_test", email="coord_test@sua.edu", password="StrongPassword123!"
+    )
+    coord_mem = InstitutionMembership.objects.create(
+        user=coord_user, institution=inst_a, role=Role.COORDINATOR, is_active=True
+    )
+    other_coord_user = User.objects.create_user(
+        username="coord_other", email="coord_other@sua.edu", password="StrongPassword123!"
+    )
+    other_coord_mem = InstitutionMembership.objects.create(
+        user=other_coord_user, institution=inst_a, role=Role.COORDINATOR, is_active=True
+    )
+    hod_user = User.objects.create_user(
+        username="hod_test", email="hod_test@sua.edu", password="StrongPassword123!"
+    )
+    InstitutionMembership.objects.create(
+        user=hod_user, institution=inst_a, role=Role.HOD, is_active=True
+    )
+
+    # 1. Faculty signs up as MENTOR -> must enter PENDING
+    anon = APIClient()
+    mentor_signup = anon.post(
+        "/api/auth/register/",
+        {
+            "username": "new_faculty_mentor",
+            "email": "new_faculty@sua.edu",
+            "password": "StrongPassword123!",
+            "confirm_password": "StrongPassword123!",
+            "first_name": "Jordan",
+            "last_name": "Kim",
+            "institution_id": str(inst_a.id),
+            "role": Role.MENTOR,
+            "phone_number": "+1 (555) 222-3344",
+        },
+        format="json",
+    )
+    assert mentor_signup.status_code == status.HTTP_201_CREATED
+    assert mentor_signup.json()["requires_approval"] is True
+    assert mentor_signup.json()["request_status"] == SignUpRequestStatus.PENDING
+    req_id = mentor_signup.json()["signup_request"]["id"]
+
+    # Coordinator approves Faculty as MENTOR (or could pass assign_role=HOD)
+    coord_client = APIClient()
+    coord_client.force_authenticate(user=coord_user)
+    approve_res = coord_client.post(
+        f"/api/auth/signup-requests/{req_id}/approve/",
+        {"review_notes": "Verified faculty credentials", "assign_role": Role.MENTOR},
+        format="json",
+    )
+    assert approve_res.status_code == status.HTTP_200_OK
+    mentor_mem = InstitutionMembership.objects.get(
+        user__username="new_faculty_mentor", institution=inst_a, is_active=True
+    )
+    assert mentor_mem.role == Role.MENTOR
+
+    # Coordinator CAN promote approved Mentor to HOD, then back to MENTOR, then revoke/restore
+    promote_res = coord_client.patch(
+        f"/api/auth/admin/users/{mentor_mem.id}/",
+        {"role": Role.HOD},
+        format="json",
+    )
+    assert promote_res.status_code == status.HTTP_200_OK
+    assert promote_res.json()["role"] == Role.HOD
+
+    demote_res = coord_client.patch(
+        f"/api/auth/admin/users/{mentor_mem.id}/",
+        {"role": Role.MENTOR},
+        format="json",
+    )
+    assert demote_res.status_code == status.HTTP_200_OK
+    assert demote_res.json()["role"] == Role.MENTOR
+
+    # Coordinator CANNOT modify or delete another Coordinator (403 Forbidden), whereas Admin CAN
+    coord_del_coord = coord_client.delete(f"/api/auth/admin/users/{other_coord_mem.id}/")
+    assert coord_del_coord.status_code == status.HTTP_403_FORBIDDEN
+    coord_edit_coord = coord_client.patch(
+        f"/api/auth/admin/users/{other_coord_mem.id}/", {"is_active": False}, format="json"
+    )
+    assert coord_edit_coord.status_code == status.HTTP_403_FORBIDDEN
+
+    admin_client = APIClient()
+    admin_client.force_authenticate(user=admin_a)
+    dir_res = admin_client.get("/api/auth/admin/users/")
+    assert dir_res.status_code == status.HTTP_200_OK
+    dir_body = dir_res.json()
+    assert len(dir_body["coordinators"]) >= 2
+    assert len(dir_body["faculty"]) >= 1
+
+    admin_del_coord = admin_client.delete(f"/api/auth/admin/users/{other_coord_mem.id}/")
+    assert admin_del_coord.status_code == status.HTTP_204_NO_CONTENT
+    assert InstitutionMembership.objects.filter(id=coord_mem.id).exists()
+
+    # 2. HOD creates a Mentor via /api/auth/hod/mentors/, but CANNOT touch Coordinators
+    hod_client = APIClient()
+    hod_client.force_authenticate(user=hod_user)
+    assert hod_client.patch(
+        f"/api/auth/admin/users/{coord_mem.id}/", {"is_active": False}, format="json"
+    ).status_code == status.HTTP_403_FORBIDDEN
+
+    # HOD assigns 10 students to new_faculty_mentor; 11th student is blocked!
+    stu_memberships = []
+    stu_records = []
+    for i in range(11):
+        su = User.objects.create_user(
+            username=f"cap_stu_{i}", email=f"cap_stu_{i}@sua.edu", password="StrongPassword123!"
+        )
+        sm = InstitutionMembership.objects.create(
+            user=su, institution=inst_a, role=Role.STUDENT, is_active=True
+        )
+        sr = StudentRecord.objects.create(
+            institution=inst_a,
+            student=su,
+            programme=signup_auth_setup["prog_a"],
+            pinned_curriculum=signup_auth_setup["cv_a"],
+            enrollment_term=signup_auth_setup["term_a"],
+            status=StudentRecordStatus.ACTIVE,
+        )
+        stu_memberships.append(sm)
+        stu_records.append(sr)
+
+    for i in range(10):
+        assign_res = hod_client.post(
+            "/api/advising/assignments/",
+            {
+                "institution": str(inst_a.id),
+                "advisor": str(mentor_mem.id),
+                "student": str(stu_memberships[i].id),
+            },
+            format="json",
+        )
+        assert assign_res.status_code == status.HTTP_201_CREATED
+
+    blocked_11th = hod_client.post(
+        "/api/advising/assignments/",
+        {
+            "institution": str(inst_a.id),
+            "advisor": str(mentor_mem.id),
+            "student": str(stu_memberships[10].id),
+        },
+        format="json",
+    )
+    assert blocked_11th.status_code == status.HTTP_400_BAD_REQUEST
+    assert "10" in blocked_11th.json()["detail"]
+
+    # 3. Assigned Mentor can access student records & create/manage plans
+    mentor_client = APIClient()
+    mentor_client.force_authenticate(user=mentor_mem.user)
+    rec_list = mentor_client.get("/api/v1/student-records/")
+    assert rec_list.status_code == status.HTTP_200_OK
+    plan_res = mentor_client.post(
+        "/api/v1/plans/",
+        {"student_record": str(stu_records[0].id), "name": "Mentor Managed Plan"},
+        format="json",
+    )
+    assert plan_res.status_code == status.HTTP_201_CREATED
+
+    # 4. HOD CRUD on Student Curriculum Rectifications; Student & Mentor can mark ADDRESSED only
+    rect_create = hod_client.post(
+        "/api/v1/advising/rectifications/",
+        {
+            "student_record": str(stu_records[0].id),
+            "title": "Math Sequence Rectification",
+            "suggestion": "Take Calculus I before Data Structures to fulfill prerequisites.",
+        },
+        format="json",
+    )
+    assert rect_create.status_code == status.HTTP_201_CREATED
+    rect_id = rect_create.json()["id"]
+
+    # Mentor cannot delete or edit HOD suggestion text
+    assert mentor_client.delete(f"/api/v1/advising/rectifications/{rect_id}/").status_code == status.HTTP_403_FORBIDDEN
+    # Mentor CAN mark status ADDRESSED
+    mentor_addr = mentor_client.patch(
+        f"/api/v1/advising/rectifications/{rect_id}/",
+        {"status": "ADDRESSED", "resolution_note": "Updated student plan accordingly."},
+        format="json",
+    )
+    assert mentor_addr.status_code == status.HTTP_200_OK
+    assert mentor_addr.json()["status"] == "ADDRESSED"
+
+    # HOD marks RESOLVED & can delete
+    hod_resolve = hod_client.patch(
+        f"/api/v1/advising/rectifications/{rect_id}/",
+        {"status": "RESOLVED"},
+        format="json",
+    )
+    assert hod_resolve.status_code == status.HTTP_200_OK
+    assert CurriculumRectification.objects.filter(id=rect_id, status="RESOLVED").exists()
+
 
