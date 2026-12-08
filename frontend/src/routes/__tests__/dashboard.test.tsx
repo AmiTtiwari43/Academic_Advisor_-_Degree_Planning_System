@@ -505,6 +505,9 @@ describe('DashboardPage Component', () => {
     );
 
     expect(await screen.findByText(/Moderator & HOD Sign-Up Requests/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Super Admin Mode/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Mentor Dashboard View/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Student Dashboard View/i)).not.toBeInTheDocument();
     expect(screen.getByText('dr_hod_new')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Approve signup dr_hod_new/i }));
