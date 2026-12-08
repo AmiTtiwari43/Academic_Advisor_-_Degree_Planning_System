@@ -106,13 +106,22 @@ export const DashboardPage: React.FC = () => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
+  const assignedMentorInfo = studentRecord?.assigned_mentor;
+  const studentAdvisorName = assignedMentorInfo
+    ? assignedMentorInfo.mentor_name
+    : studentRecord && assignedMentorInfo === null
+      ? 'Unassigned'
+      : 'Not Assigned';
+  const studentAdvisorEmail =
+    assignedMentorInfo?.mentor_email || 'Pending HOD mentor assignment';
+
   const handleConsultationSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setIsConsultationOpen(false);
     addToast({
       type: 'success',
       title: 'Consultation Requested',
-      message: 'Your meeting request has been submitted to Dr. Alice Chen.',
+      message: `Your meeting request has been submitted to ${studentAdvisorName}.`,
     });
   };
 
@@ -361,10 +370,10 @@ export const DashboardPage: React.FC = () => {
           <div className={styles.metricCard}>
             <span className={styles.metricLabel}>Assigned Advisor</span>
             <span className={styles.metricValue} style={{ fontSize: '1.25rem' }}>
-              Dr. Alice Chen
+              {studentAdvisorName}
             </span>
             <span className={styles.metricMeta}>
-              School of Computing & Engineering
+              {assignedMentorInfo ? `${assignedMentorInfo.mentor_role} · ${studentAdvisorEmail}` : 'Awaiting HOD mentor assignment'}
             </span>
           </div>
         </div>
@@ -482,21 +491,35 @@ export const DashboardPage: React.FC = () => {
             </div>
             <div className={styles.advisorCard}>
               <div className={styles.advisorHeader}>
-                <div className={styles.advisorAvatar}>AC</div>
+                <div className={styles.advisorAvatar}>
+                  {studentAdvisorName
+                    .split(/\s+/)
+                    .filter((p) => !/^dr\.?$/i.test(p))
+                    .map((p) => p[0])
+                    .join('')
+                    .slice(0, 2)
+                    .toUpperCase() || 'NA'}
+                </div>
                 <div className={styles.advisorInfo}>
-                  <span className={styles.advisorName}>Dr. Alice Chen</span>
-                  <span className={styles.advisorRole}>Associate Professor & Lead Advisor</span>
+                  <span className={styles.advisorName}>{studentAdvisorName}</span>
+                  <span className={styles.advisorRole}>
+                    {assignedMentorInfo?.mentor_role === 'MENTOR'
+                      ? 'Assigned Faculty Mentor'
+                      : assignedMentorInfo
+                        ? 'Assigned Faculty Advisor'
+                        : 'Pending HOD Assignment'}
+                  </span>
                 </div>
               </div>
 
               <div className={styles.advisorMetaList}>
                 <div className={styles.advisorMetaItem}>
                   <Building size={14} />
-                  <span>Engineering Hall, Office 412</span>
+                  <span>{activeMembership?.institution_name || 'Aurelia University of Science & Technology'}</span>
                 </div>
                 <div className={styles.advisorMetaItem}>
                   <Mail size={14} />
-                  <span>alice.chen@university.edu</span>
+                  <span>{studentAdvisorEmail}</span>
                 </div>
                 <div className={styles.advisorMetaItem}>
                   <Clock size={14} />
@@ -616,7 +639,11 @@ export const DashboardPage: React.FC = () => {
           <form onSubmit={handleConsultationSubmit} className={styles.dialogForm}>
             <Input
               label="Assigned Advisor"
-              value="Dr. Alice Chen (alice.chen@university.edu)"
+              value={
+                assignedMentorInfo
+                  ? `${studentAdvisorName} (${studentAdvisorEmail})`
+                  : studentAdvisorName
+              }
               disabled
             />
             <Input
@@ -1168,6 +1195,14 @@ export const DashboardPage: React.FC = () => {
             <div className={styles.headerActions}>
               <Button
                 variant="primary"
+                size="sm"
+                leftIcon={<Users size={14} />}
+                onClick={() => navigate('/hod/mentors')}
+              >
+                Mentor Assignment Board (Drag &amp; Drop)
+              </Button>
+              <Button
+                variant="outline"
                 size="sm"
                 leftIcon={<BarChart3 size={14} />}
                 onClick={() => navigate('/analytics')}

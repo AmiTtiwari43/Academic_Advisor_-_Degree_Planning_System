@@ -119,6 +119,7 @@ class StudentRecordSerializer(serializers.ModelSerializer):
     student_last_name = serializers.CharField(source="student.last_name", read_only=True)
     student_preferred_name = serializers.SerializerMethodField()
     student_registration_number = serializers.SerializerMethodField()
+    assigned_mentor = serializers.SerializerMethodField()
     student_email = serializers.CharField(source="student.email", read_only=True)
     programme_code = serializers.CharField(source="programme.code", read_only=True)
     programme_name = serializers.CharField(source="programme.name", read_only=True)
@@ -139,6 +140,31 @@ class StudentRecordSerializer(serializers.ModelSerializer):
             return profile.get_or_generate_registration_number()
         return f"STU-2026-{obj.student_id:04d}"
 
+    def get_assigned_mentor(self, obj: StudentRecord) -> dict | None:
+        from accounts.models import AdvisorAssignment
+
+        assignment = (
+            AdvisorAssignment.objects.filter(
+                institution=obj.institution,
+                student__user=obj.student,
+                is_active=True,
+            )
+            .select_related("advisor__user")
+            .first()
+        )
+        if not assignment or not assignment.advisor or not assignment.advisor.user:
+            return None
+        adv_user = assignment.advisor.user
+        full_name = adv_user.get_full_name() or adv_user.username
+        return {
+            "assignment_id": str(assignment.id),
+            "mentor_membership_id": str(assignment.advisor_id),
+            "mentor_name": full_name,
+            "mentor_username": adv_user.username,
+            "mentor_email": adv_user.email,
+            "mentor_role": assignment.advisor.role,
+        }
+
     class Meta:
         model = StudentRecord
         fields = [
@@ -150,6 +176,7 @@ class StudentRecordSerializer(serializers.ModelSerializer):
             "student_last_name",
             "student_preferred_name",
             "student_registration_number",
+            "assigned_mentor",
             "student_email",
             "programme",
             "programme_code",

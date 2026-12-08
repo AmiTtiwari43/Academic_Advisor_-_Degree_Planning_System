@@ -114,6 +114,15 @@ export interface UserProfileData {
     status?: string;
     enrollment_term?: string;
     advisor?: string;
+    advisor_email?: string;
+    mentor_role?: string;
+    assigned_students_count?: number;
+    mentor_capacity_max?: number;
+    reviewed_plans_count?: number;
+    assigned_students?: {
+      username: string;
+      name: string;
+    }[];
   };
 }
 

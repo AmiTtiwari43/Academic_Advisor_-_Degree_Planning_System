@@ -223,10 +223,11 @@ class UserProfileSerializer(serializers.ModelSerializer):
         return mem.institution.name if mem and mem.institution else "Aurelia University of Science & Technology"
 
     def get_academic_summary(self, obj: UserProfile) -> dict:
-        summary = {}
+        summary: dict = {}
         try:
             from academic_records.models import StudentRecord
             from accounts.models import AdvisorAssignment
+            from planning.models import PlanReviewDecision
 
             student_rec = (
                 StudentRecord.objects.filter(student=obj.user)
@@ -235,14 +236,24 @@ class UserProfileSerializer(serializers.ModelSerializer):
             )
             if student_rec:
                 advisor_assign = (
-                    AdvisorAssignment.objects.filter(student__user=obj.user, is_active=True)
+                    AdvisorAssignment.objects.filter(
+                        institution=student_rec.institution,
+                        student__user=obj.user,
+                        is_active=True,
+                    )
                     .select_related("advisor__user")
                     .first()
                 )
                 adv_name = (
                     advisor_assign.advisor.user.get_full_name()
+                    or advisor_assign.advisor.user.username
                     if advisor_assign and advisor_assign.advisor and advisor_assign.advisor.user
                     else "Not Assigned"
+                )
+                adv_email = (
+                    advisor_assign.advisor.user.email
+                    if advisor_assign and advisor_assign.advisor and advisor_assign.advisor.user
+                    else ""
                 )
                 summary = {
                     "programme": student_rec.programme.name,
@@ -254,7 +265,38 @@ class UserProfileSerializer(serializers.ModelSerializer):
                         student_rec.enrollment_term.name if student_rec.enrollment_term else "Fall 2024"
                     ),
                     "advisor": adv_name,
+                    "advisor_email": adv_email,
                 }
+            else:
+                mentor_mem = obj.user.institution_memberships.filter(
+                    role__in=[Role.ADVISOR, Role.MENTOR],
+                    is_active=True,
+                ).first()
+                if mentor_mem:
+                    mentees = list(
+                        AdvisorAssignment.objects.filter(
+                            institution=mentor_mem.institution,
+                            advisor=mentor_mem,
+                            is_active=True,
+                        ).select_related("student__user", "student__user__profile")
+                    )
+                    reviews_count = PlanReviewDecision.objects.filter(
+                        institution=mentor_mem.institution,
+                        reviewer=obj.user,
+                    ).count()
+                    summary = {
+                        "mentor_role": mentor_mem.role,
+                        "assigned_students_count": len(mentees),
+                        "mentor_capacity_max": 10,
+                        "reviewed_plans_count": reviews_count,
+                        "assigned_students": [
+                            {
+                                "username": aa.student.user.username,
+                                "name": aa.student.user.get_full_name() or aa.student.user.username,
+                            }
+                            for aa in mentees
+                        ],
+                    }
         except Exception:
             pass
         return summary

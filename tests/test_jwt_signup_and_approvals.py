@@ -765,3 +765,104 @@ def test_admin_detail_inspection_for_student_and_faculty_with_search(signup_auth
     stu_client = APIClient()
     stu_client.force_authenticate(user=student_user)
     assert stu_client.get(f"/api/auth/admin/users/{stu_mem.id}/").status_code == status.HTTP_403_FORBIDDEN
+
+
+@pytest.mark.django_db
+def test_student_record_and_profile_reflect_hod_mentor_assignment_updates(signup_auth_setup):
+    from academic_records.models import StudentRecordStatus
+
+    inst_a = signup_auth_setup["inst_a"]
+    term_a = signup_auth_setup["term_a"]
+    prog_a = signup_auth_setup["prog_a"]
+    cv_a = signup_auth_setup["cv_a"]
+
+    hod_user = User.objects.create_user(
+        username="hod_sync", email="hod_sync@sua.edu", password="StrongPassword123!"
+    )
+    InstitutionMembership.objects.create(
+        user=hod_user, institution=inst_a, role=Role.HOD, is_active=True
+    )
+
+    mentor_user = User.objects.create_user(
+        username="mentor_sync",
+        email="rachel.kim@sua.edu",
+        first_name="Rachel",
+        last_name="Kim",
+        password="StrongPassword123!",
+    )
+    mentor_mem = InstitutionMembership.objects.create(
+        user=mentor_user, institution=inst_a, role=Role.MENTOR, is_active=True
+    )
+    UserProfile.objects.create(
+        user=mentor_user, registration_number="MNT-2026-0801", phone_number="+1 (555) 800-0001"
+    )
+
+    stu_user = User.objects.create_user(
+        username="student_sync",
+        email="stu.sync@sua.edu",
+        first_name="Sam",
+        last_name="Sync",
+        password="StrongPassword123!",
+    )
+    stu_mem = InstitutionMembership.objects.create(
+        user=stu_user, institution=inst_a, role=Role.STUDENT, is_active=True
+    )
+    UserProfile.objects.create(
+        user=stu_user, registration_number="STU-2026-0802", phone_number="+1 (555) 800-0002"
+    )
+    stu_rec = StudentRecord.objects.create(
+        institution=inst_a,
+        student=stu_user,
+        programme=prog_a,
+        pinned_curriculum=cv_a,
+        enrollment_term=term_a,
+        status=StudentRecordStatus.ACTIVE,
+    )
+
+    hod_client = APIClient()
+    hod_client.force_authenticate(user=hod_user)
+    assign_res = hod_client.post(
+        "/api/advising/assignments/",
+        {
+            "institution": str(inst_a.id),
+            "advisor": str(mentor_mem.id),
+            "student_record": str(stu_rec.id),
+            "replace_existing": True,
+        },
+        format="json",
+    )
+    assert assign_res.status_code == status.HTTP_201_CREATED
+    assign_id = assign_res.json()["id"]
+
+    # Student record & profile reflect newly assigned mentor immediately
+    stu_client = APIClient()
+    stu_client.force_authenticate(user=stu_user)
+    rec_res = stu_client.get("/api/v1/student-records/")
+    assert rec_res.status_code == status.HTTP_200_OK
+    records = rec_res.json()["results"] if isinstance(rec_res.json(), dict) else rec_res.json()
+    assert len(records) == 1
+    assert records[0]["assigned_mentor"]["mentor_username"] == "mentor_sync"
+    assert records[0]["assigned_mentor"]["mentor_email"] == "rachel.kim@sua.edu"
+
+    stu_profile = stu_client.get("/api/auth/profile/")
+    assert stu_profile.status_code == status.HTTP_200_OK
+    assert stu_profile.json()["academic_summary"]["advisor"] == "Rachel Kim"
+    assert stu_profile.json()["academic_summary"]["advisor_email"] == "rachel.kim@sua.edu"
+
+    # Mentor profile & records reflect assigned student
+    mentor_client = APIClient()
+    mentor_client.force_authenticate(user=mentor_user)
+    mentor_profile = mentor_client.get("/api/auth/profile/")
+    assert mentor_profile.status_code == status.HTTP_200_OK
+    assert mentor_profile.json()["academic_summary"]["assigned_students_count"] == 1
+    assert mentor_profile.json()["academic_summary"]["assigned_students"][0]["username"] == "student_sync"
+
+    # Unassign by HOD clears mentor from student record
+    del_res = hod_client.delete(f"/api/advising/assignments/{assign_id}/")
+    assert del_res.status_code == status.HTTP_204_NO_CONTENT
+    rec_after = stu_client.get("/api/v1/student-records/")
+    records_after = (
+        rec_after.json()["results"] if isinstance(rec_after.json(), dict) else rec_after.json()
+    )
+    assert records_after[0]["assigned_mentor"] is None
+    assert stu_mem.is_active is True

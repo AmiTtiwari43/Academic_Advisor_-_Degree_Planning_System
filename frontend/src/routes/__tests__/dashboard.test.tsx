@@ -54,6 +54,16 @@ describe('DashboardPage Component', () => {
         student_username: 'student_alex',
         student_first_name: 'Alex',
         student_last_name: 'Rivera',
+        student_preferred_name: 'Alex',
+        student_registration_number: 'STU-2026-0002',
+        assigned_mentor: {
+          assignment_id: 'aa-1',
+          mentor_membership_id: 'm-adv-1',
+          mentor_name: 'Dr. Alice Chen',
+          mentor_username: 'advisor_alice',
+          mentor_email: 'alice.chen@msu.edu',
+          mentor_role: 'ADVISOR',
+        },
         student_email: 'alex.rivera@msu.edu',
         programme: 'p-1',
         programme_code: 'CS-BS',
@@ -339,6 +349,7 @@ describe('DashboardPage Component', () => {
     );
 
     expect(await screen.findByText(/Department Executive Overview/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Mentor Assignment Board/i })).toBeInTheDocument();
     expect(screen.getByText('185')).toBeInTheDocument();
     expect(screen.getByText(/Department Avg CGPA/i)).toBeInTheDocument();
     expect(screen.getByText(/Curriculum Bottlenecks/i)).toBeInTheDocument();

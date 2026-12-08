@@ -53,6 +53,7 @@ export const ROLE_PANELS: Record<UnifiedRole, string[]> = {
   MENTOR: ['/dashboard', '/advising', '/plan', '/audit', '/careers', '/profile'],
   MODERATOR: [
     '/dashboard',
+    '/hod/mentors',
     '/advising',
     '/curriculum',
     '/analytics',

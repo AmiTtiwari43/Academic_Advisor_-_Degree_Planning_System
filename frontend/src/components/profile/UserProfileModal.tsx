@@ -278,7 +278,10 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
                 </div>
                 <div className={styles.detailRow}>
                   <span className={styles.detailKey}>Assigned Faculty Advisor</span>
-                  <span className={styles.detailVal}>{academicSummary.advisor || 'Not Assigned'}</span>
+                  <span className={styles.detailVal}>
+                    {academicSummary.advisor || 'Not Assigned'}
+                    {academicSummary.advisor_email ? ` (${academicSummary.advisor_email})` : ''}
+                  </span>
                 </div>
                 <div className={styles.detailRow}>
                   <span className={styles.detailKey}>Enrollment Term</span>
@@ -291,6 +294,30 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
               </div>
             </div>
           )}
+
+          {/* Mentorship Info for Faculty Mentors / Advisors */}
+          {academicSummary &&
+            !academicSummary.programme &&
+            academicSummary.assigned_students_count !== undefined && (
+              <div className={styles.academicCard}>
+                <div className={styles.cardTitle}>
+                  <GraduationCap size={16} />
+                  <span>Mentor Load &amp; Assigned Students</span>
+                </div>
+                <div className={styles.statsGrid}>
+                  <div className={styles.statItem}>
+                    <span className={styles.statLabel}>Assigned Students</span>
+                    <span className={styles.statValue}>
+                      {academicSummary.assigned_students_count} / {academicSummary.mentor_capacity_max || 10}
+                    </span>
+                  </div>
+                  <div className={styles.statItem}>
+                    <span className={styles.statLabel}>Plans Reviewed</span>
+                    <span className={styles.statValue}>{academicSummary.reviewed_plans_count ?? 0}</span>
+                  </div>
+                </div>
+              </div>
+            )}
 
           {/* Personal Information (Editable) */}
           <div className={styles.formSection}>

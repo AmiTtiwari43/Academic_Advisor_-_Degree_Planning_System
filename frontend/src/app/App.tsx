@@ -17,6 +17,7 @@ import { CurriculumWorkspacePage } from '../routes/CurriculumWorkspacePage';
 import { DegreePlannerPage } from '../routes/DegreePlannerPage';
 import { DegreeAuditPage } from '../routes/DegreeAuditPage';
 import { AdvisorWorkspacePage } from '../routes/AdvisorWorkspacePage';
+import { HodMentorAssignmentPage } from '../routes/HodMentorAssignmentPage';
 import { AnalyticsDashboardPage } from '../routes/AnalyticsDashboardPage';
 import { CareerGuidancePage } from '../routes/CareerGuidancePage';
 import { ProfilePage } from '../routes/ProfilePage';
@@ -55,6 +56,14 @@ export const App: React.FC = () => {
                   element={
                     <RoleRoute allowedRoles={['STUDENT', 'MENTOR', 'MODERATOR']}>
                       <DashboardPage />
+                    </RoleRoute>
+                  }
+                />
+                <Route
+                  path="/hod/mentors"
+                  element={
+                    <RoleRoute allowedRoles={['MODERATOR']}>
+                      <HodMentorAssignmentPage />
                     </RoleRoute>
                   }
                 />

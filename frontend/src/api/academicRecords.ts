@@ -78,6 +78,14 @@ export interface StudentRecord {
   student_last_name: string;
   student_preferred_name?: string;
   student_registration_number?: string;
+  assigned_mentor?: {
+    assignment_id: string;
+    mentor_membership_id: string;
+    mentor_name: string;
+    mentor_username: string;
+    mentor_email: string;
+    mentor_role: string;
+  } | null;
   student_email: string;
   programme: string;
   programme_code: string;

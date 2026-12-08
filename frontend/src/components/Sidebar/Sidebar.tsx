@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   BarChart3,
   User,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -40,6 +41,12 @@ const ALL_NAV_ITEMS: NavItem[] = [
     label: (role) => `${role === 'MODERATOR' ? 'Moderator' : role === 'MENTOR' ? 'Mentor' : 'Student'} Dashboard`,
     icon: <LayoutDashboard size={20} />,
     allowedUnifiedRoles: ['STUDENT', 'MENTOR', 'MODERATOR'],
+  },
+  {
+    to: '/hod/mentors',
+    label: 'Mentor Assignments',
+    icon: <UserPlus size={20} />,
+    allowedUnifiedRoles: ['MODERATOR'],
   },
   {
     to: '/advising',
@@ -101,14 +108,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const role: UnifiedRole = unifiedRole || 'STUDENT';
   const isStrictAdmin =
     activeRole === 'ADMIN' || (!activeRole && Boolean(user?.is_superuser));
-  const canOpenAdminDirectory =
-    isStrictAdmin || activeRole === 'COORDINATOR';
+  const isHod = activeRole === 'HOD';
+  const isCoordinator = activeRole === 'COORDINATOR';
+  const canOpenAdminDirectory = isStrictAdmin || isCoordinator;
+  const canOpenHodMentorBoard = isHod || isCoordinator;
 
   const visibleNavItems = ALL_NAV_ITEMS.filter((item) => {
     if (item.to === '/admin') {
       return canOpenAdminDirectory;
     }
+    if (item.to === '/hod/mentors') {
+      return canOpenHodMentorBoard;
+    }
     if (isStrictAdmin && ['/advising', '/plan', '/audit', '/careers'].includes(item.to)) {
+      return false;
+    }
+    if (isHod && ['/plan', '/audit', '/careers'].includes(item.to)) {
       return false;
     }
     return item.allowedUnifiedRoles.includes(role);
@@ -162,7 +177,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <nav className={styles.nav}>
           <ul className={styles.navList}>
             {visibleNavItems.map((item) => {
-              const labelText = typeof item.label === 'function' ? item.label(role) : item.label;
+              let labelText = typeof item.label === 'function' ? item.label(role) : item.label;
+              if (item.to === '/dashboard') {
+                if (isStrictAdmin) labelText = 'Admin Overview';
+                else if (isHod) labelText = 'HOD Dashboard';
+                else if (isCoordinator) labelText = 'Coordinator Dashboard';
+              }
               return (
                 <li key={item.to} className={styles.navItem}>
                   <NavLink
