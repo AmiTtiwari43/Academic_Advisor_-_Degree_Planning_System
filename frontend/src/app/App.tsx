@@ -6,7 +6,6 @@ import { AuthProvider } from '../context/AuthContext';
 import { RoleRoute } from '../components/Auth/RoleRoute';
 import { PublicLayout } from '../layouts/PublicLayout';
 import { AppLayout } from '../layouts/AppLayout';
-import { LandingPage } from '../routes/LandingPage';
 import { LoginPage } from '../routes/LoginPage';
 import { SignUpPage } from '../routes/SignUpPage';
 import { ForgotPasswordPage } from '../routes/ForgotPasswordPage';
@@ -38,12 +37,12 @@ export const App: React.FC = () => {
         <AuthProvider>
           <BrowserRouter>
             <Routes>
-              {/* Public Entry Routes */}
+              {/* Public Entry Routes (Single Sign-In & Single Sign-Up Page) */}
               <Route element={<PublicLayout />}>
-                <Route path="/" element={<LandingPage />} />
+                <Route path="/" element={<Navigate to="/login" replace />} />
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/signup" element={<SignUpPage />} />
-                <Route path="/register" element={<SignUpPage />} />
+                <Route path="/register" element={<Navigate to="/signup" replace />} />
                 <Route path="/forgot-password" element={<ForgotPasswordPage />} />
                 <Route path="/reset-password" element={<ResetPasswordPage />} />
               </Route>

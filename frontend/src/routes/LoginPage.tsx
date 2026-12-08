@@ -1,12 +1,20 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Button, Input } from '../components';
 import styles from './LoginPage.module.css';
 
+const ROLE_SHORTCUTS = [
+  { username: 'student_alex', name: 'Alex Rivera', roleLabel: 'Student (Junior CS)' },
+  { username: 'advisor_alice', name: 'Dr. Alice Chen', roleLabel: 'Faculty Advisor' },
+  { username: 'coordinator_cora', name: 'Dr. Cora Vance', roleLabel: 'Coordinator' },
+  { username: 'hod_alan', name: 'Dr. Alan Sterling', roleLabel: 'Head of Department (HOD)' },
+  { username: 'admin_super', name: 'Arthur Pendelton', roleLabel: 'System Administrator' },
+] as const;
+
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const { login, isAuthenticated } = useAuth();
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -14,6 +22,12 @@ export const LoginPage: React.FC = () => {
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      navigate('/dashboard');
+    }
+  }, [isAuthenticated, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,6 +72,26 @@ export const LoginPage: React.FC = () => {
     }
   };
 
+  const handleQuickLogin = async (demoUsername: string) => {
+    setUsernameError(null);
+    setPasswordError(null);
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      await login({ username: demoUsername, password: 'Password123!' });
+      navigate('/dashboard');
+    } catch (err: unknown) {
+      const errorMsg =
+        err && typeof err === 'object' && 'payload' in err
+          ? (err as { payload: { detail?: string; message?: string } }).payload.detail ||
+            (err as { payload: { detail?: string; message?: string } }).payload.message
+          : null;
+      setError(errorMsg || `Failed to authenticate ${demoUsername}. Ensure demo dataset is seeded.`);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   return (
     <div className={styles.container}>
       <div className={styles.card}>
@@ -84,7 +118,7 @@ export const LoginPage: React.FC = () => {
               setUsername(e.target.value);
               if (usernameError) setUsernameError(null);
             }}
-            placeholder="e.g. STU-2026-0005, student_alex, or alex@agu.edu"
+            placeholder="e.g. STU-2026-0002, student_alex, or alex@agu.edu"
             helperText="Students may sign in using their university-assigned Registration ID."
             errorMessage={usernameError || undefined}
             required
@@ -126,6 +160,27 @@ export const LoginPage: React.FC = () => {
             {isSubmitting ? 'Authenticating...' : 'Sign In'}
           </Button>
         </form>
+
+        <div className={styles.quickLoginSection} aria-label="Role shortcuts">
+          <div className={styles.quickLoginHeader}>
+            <span className={styles.quickLoginTitle}>Quick Role Access (5 Roles)</span>
+            <span className={styles.quickLoginHint}>Demo pw: Password123!</span>
+          </div>
+          <div className={styles.quickLoginGrid}>
+            {ROLE_SHORTCUTS.map((shortcut) => (
+              <button
+                key={shortcut.username}
+                type="button"
+                className={styles.quickLoginBtn}
+                onClick={() => handleQuickLogin(shortcut.username)}
+                disabled={isSubmitting}
+              >
+                <span className={styles.quickLoginName}>{shortcut.name}</span>
+                <span className={styles.quickLoginRole}>{shortcut.roleLabel}</span>
+              </button>
+            ))}
+          </div>
+        </div>
 
         <div className={styles.footer}>
           Protected by JWT bearer authentication and multi-tenant isolation.

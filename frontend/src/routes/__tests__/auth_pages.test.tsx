@@ -166,6 +166,48 @@ describe('Authentication Pages', () => {
     });
   });
 
+  it('renders 5 role login shortcuts on LoginPage and authenticates on click', async () => {
+    (authApi.login as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      id: '2',
+      username: 'advisor_alice',
+      email: 'alice.chen@agu.edu',
+      first_name: 'Dr. Alice',
+      last_name: 'Chen',
+      preferred_name: 'Dr. Chen',
+      phone_number: '',
+      registration_number: 'FAC-2026-0003',
+      memberships: [{ institution_id: 'inst-1', institution_name: 'Alpha University', institution_code: 'ALPHA', role: 'ADVISOR' }],
+      is_staff: true,
+      is_superuser: false,
+      access: 'jwt-access-token',
+      refresh: 'jwt-refresh-token',
+    });
+
+    render(
+      <BrowserRouter>
+        <AuthProvider>
+          <LoginPage />
+        </AuthProvider>
+      </BrowserRouter>
+    );
+
+    expect(screen.getByText(/quick role access \(5 roles\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /alex rivera/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /dr\. alice chen/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /dr\. cora vance/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /dr\. alan sterling/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /arthur pendelton/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /dr\. alice chen/i }));
+
+    await waitFor(() => {
+      expect(authApi.login).toHaveBeenCalledWith({
+        username: 'advisor_alice',
+        password: 'Password123!',
+      });
+    });
+  });
+
   it('validates SignUpPage fields and submits Moderator approval request', async () => {
     (authApi.register as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       requires_approval: true,

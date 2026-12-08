@@ -19,7 +19,13 @@ export const PublicLayout: React.FC = () => {
             </div>
           </Link>
 
-          <nav className={styles.nav}>
+          <nav className={styles.nav} style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
+            <Link to="/login" className={styles.navLink}>
+              Sign In
+            </Link>
+            <Link to="/signup" className={styles.navLink}>
+              Sign Up
+            </Link>
             <Link to="/dashboard" className={styles.navLink}>
               Live Demo Workspace
             </Link>
