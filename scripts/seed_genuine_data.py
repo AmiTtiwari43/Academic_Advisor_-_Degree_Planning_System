@@ -60,7 +60,14 @@ from django.db import transaction
 from django.utils import timezone
 
 from institutions.models import Institution, Department
-from accounts.models import Role, InstitutionMembership, UserProfile, AdvisorAssignment
+from accounts.models import (
+    Role,
+    InstitutionMembership,
+    UserProfile,
+    AdvisorAssignment,
+    SignUpRequest,
+    SignUpRequestStatus,
+)
 from curriculum.models import (
     Programme, DegreeType, CurriculumVersion, CurriculumStatus, CreditCategory,
     Course, RequirementGroup, RequirementGroupType, RequirementGroupCourse,
@@ -166,6 +173,48 @@ def seed_database():
         t.is_active = is_act
         t.save()
         terms[code] = t
+
+    # Ensure secondary institutions also have an active term & published curriculum for self-signup
+    for sec_code in ["PCU", "MSIT"]:
+        sec_inst = institutions[sec_code]
+        AcademicTerm.objects.get_or_create(
+            institution=sec_inst,
+            code="FA2026",
+            defaults={
+                "name": "Fall 2026",
+                "season": TermSeason.FALL,
+                "year": 2026,
+                "start_date": "2026-09-01",
+                "end_date": "2026-12-20",
+                "is_active": True,
+            },
+        )
+        sec_prog, _ = Programme.objects.get_or_create(
+            institution=sec_inst,
+            code="CS-BS",
+            defaults={
+                "name": f"{sec_code} B.S. Computer Science",
+                "department": "Computer Science",
+                "degree_type": DegreeType.BACHELOR,
+                "is_active": True,
+            },
+        )
+        sec_curr, _ = CurriculumVersion.objects.get_or_create(
+            institution=sec_inst,
+            programme=sec_prog,
+            version_number=1,
+            defaults={
+                "status": CurriculumStatus.PUBLISHED,
+                "academic_year": "2026-2027",
+                "total_credits_required": Decimal("120.00"),
+                "published_at": timezone.now(),
+            },
+        )
+        if sec_curr.status != CurriculumStatus.PUBLISHED:
+            sec_curr.status = CurriculumStatus.PUBLISHED
+            sec_curr.published_at = sec_curr.published_at or timezone.now()
+            sec_curr.save(update_fields=["status", "published_at"])
+
     print(f"✓ Academic Terms: {len(terms)} terms configured (FA2024 through SP2028)", flush=True)
 
     # -------------------------------------------------------------------------
@@ -781,7 +830,19 @@ def seed_database():
     # -------------------------------------------------------------------------
     # 8. USER ACCOUNTS & PERSONAS
     # -------------------------------------------------------------------------
-    def get_or_create_user(username, email, first, last, role_type, is_staff=False, is_super=False, phone="", pref=""):
+    def get_or_create_user(
+        username,
+        email,
+        first,
+        last,
+        role_type,
+        is_staff=False,
+        is_super=False,
+        phone="",
+        pref="",
+        reg_no="",
+        is_active=True,
+    ):
         user, _ = User.objects.get_or_create(
             username=username,
             defaults={"email": email, "first_name": first, "last_name": last}
@@ -791,7 +852,7 @@ def seed_database():
         user.last_name = last
         user.is_staff = is_staff
         user.is_superuser = is_super
-        user.is_active = True
+        user.is_active = is_active
         user.set_password(COMMON_PASSWORD)
         user.save()
 
@@ -799,19 +860,28 @@ def seed_database():
         mem, _ = InstitutionMembership.objects.get_or_create(
             institution=inst,
             user=user,
-            defaults={"role": role_type, "is_active": True}
+            defaults={"role": role_type, "is_active": is_active}
         )
         mem.role = role_type
-        mem.is_active = True
+        mem.is_active = is_active
         mem.save()
 
         # Profile
         profile, _ = UserProfile.objects.get_or_create(
             user=user,
-            defaults={"phone_number": phone, "preferred_name": pref or first}
+            defaults={
+                "phone_number": phone,
+                "preferred_name": pref or first,
+                "registration_number": reg_no,
+                "token_version": 1,
+            }
         )
         profile.phone_number = phone
         profile.preferred_name = pref or first
+        if reg_no:
+            profile.registration_number = reg_no
+        if not profile.token_version:
+            profile.token_version = 1
         profile.save()
 
         return user, mem
@@ -819,39 +889,90 @@ def seed_database():
     # Institutional Staff
     admin_user, admin_mem = get_or_create_user(
         "admin_super", "registrar@agu.edu", "Arthur", "Pendelton", Role.ADMIN,
-        is_staff=True, is_super=True, phone="+1 (555) 019-2831", pref="Arthur"
+        is_staff=True, is_super=True, phone="+1 (555) 019-2831", pref="Arthur",
+        reg_no="ADM-2026-0001",
     )
     coord_user, coord_mem = get_or_create_user(
         "coordinator_cora", "cora.vance@agu.edu", "Dr. Cora", "Vance", Role.COORDINATOR,
-        is_staff=True, phone="+1 (555) 019-4820", pref="Dr. Vance"
+        is_staff=True, phone="+1 (555) 019-4820", pref="Dr. Vance",
+        reg_no="ADM-2026-0002",
     )
     advisor_alice, adv_alice_mem = get_or_create_user(
         "advisor_alice", "alice.chen@agu.edu", "Dr. Alice", "Chen", Role.ADVISOR,
-        is_staff=True, phone="+1 (555) 019-3391", pref="Dr. Chen"
+        is_staff=True, phone="+1 (555) 019-3391", pref="Dr. Chen",
+        reg_no="FAC-2026-0003",
     )
     advisor_robert, adv_robert_mem = get_or_create_user(
         "advisor_robert", "robert.sterling@agu.edu", "Prof. Robert", "Sterling", Role.ADVISOR,
-        is_staff=True, phone="+1 (555) 019-7712", pref="Prof. Sterling"
+        is_staff=True, phone="+1 (555) 019-7712", pref="Prof. Sterling",
+        reg_no="FAC-2026-0004",
     )
     hod_user, hod_mem = get_or_create_user(
         "hod_alan", "alan.sterling@agu.edu", "Dr. Alan", "Sterling", Role.HOD,
-        is_staff=True, phone="+1 (555) 019-3301", pref="Dr. Sterling"
+        is_staff=True, phone="+1 (555) 019-3301", pref="Dr. Sterling",
+        reg_no="ADM-2026-0005",
+    )
+    moderator_user, moderator_mem = get_or_create_user(
+        "moderator_maya", "maya.lin@agu.edu", "Maya", "Lin", Role.MODERATOR,
+        is_staff=True, phone="+1 (555) 019-5501", pref="Maya Lin",
+        reg_no="MOD-2026-0001",
+    )
+
+    # Pending Sign-Up Request Personas (awaiting Admin approval on Dashboard)
+    pending_mod_user, _ = get_or_create_user(
+        "pending_mod_sam", "sam.patel@agu.edu", "Sam", "Patel", Role.MODERATOR,
+        phone="+1 (555) 019-6601", pref="Sam Patel",
+        reg_no="MOD-2026-0101", is_active=False,
+    )
+    pending_hod_user, _ = get_or_create_user(
+        "pending_hod_nina", "nina.kapoor@agu.edu", "Dr. Nina", "Kapoor", Role.HOD,
+        phone="+1 (555) 019-6602", pref="Dr. Kapoor",
+        reg_no="HOD-2026-0102", is_active=False,
+    )
+
+    SignUpRequest.objects.filter(institution=inst).delete()
+    SignUpRequest.objects.create(
+        institution=inst,
+        user=moderator_user,
+        requested_role=Role.MODERATOR,
+        status=SignUpRequestStatus.APPROVED,
+        registration_number="MOD-2026-0001",
+        notes="Initial university advising moderator onboarding.",
+        reviewed_by=admin_user,
+        reviewed_at=timezone.now(),
+        review_notes="Verified university moderator appointment.",
+    )
+    SignUpRequest.objects.create(
+        institution=inst,
+        user=pending_mod_user,
+        requested_role=Role.MODERATOR,
+        status=SignUpRequestStatus.PENDING,
+        registration_number="MOD-2026-0101",
+        notes="Requesting Moderator role for CS curriculum and advising review.",
+    )
+    SignUpRequest.objects.create(
+        institution=inst,
+        user=pending_hod_user,
+        requested_role=Role.HOD,
+        status=SignUpRequestStatus.PENDING,
+        registration_number="HOD-2026-0102",
+        notes="Incoming Head of Department for Data Science & Artificial Intelligence.",
     )
 
     # 7 Diverse Student Personas (Complete Degree Pathways of 30-40 Subjects!)
     students = {}
     students_meta = [
-        ("student_elena", "elena.rostova@agu.edu", "Elena", "Rostova", "CS-BS", "FA2024", "SP2028", "9.85", "106.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem),
-        ("student_alex", "alex.rivera@agu.edu", "Alex", "Rivera", "CS-BS", "FA2024", "SP2028", "9.20", "62.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem),
-        ("student_marcus", "marcus.vance@agu.edu", "Marcus", "Vance", "SE-BS", "FA2025", "SP2028", "5.75", "29.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem),
-        ("student_priya", "priya.sharma@agu.edu", "Priya", "Sharma", "DS-BS", "FA2025", "SP2028", "9.80", "56.00", StudentRecordStatus.ACTIVE, advisor_robert, adv_robert_mem),
-        ("student_jordan", "jordan.taylor@agu.edu", "Jordan", "Taylor", "CS-BS", "FA2024", "SP2028", "9.15", "88.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem),
-        ("student_david", "david.kim@agu.edu", "David", "Kim", "SE-BS", "FA2024", "SP2028", "8.90", "94.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem),
-        ("student_chloe", "chloe.bennett@agu.edu", "Chloe", "Bennett", "CS-BS", "FA2026", "SP2028", "9.50", "15.00", StudentRecordStatus.ACTIVE, advisor_robert, adv_robert_mem),
+        ("student_elena", "elena.rostova@agu.edu", "Elena", "Rostova", "CS-BS", "FA2024", "SP2028", "9.85", "106.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0001"),
+        ("student_alex", "alex.rivera@agu.edu", "Alex", "Rivera", "CS-BS", "FA2024", "SP2028", "9.20", "62.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0002"),
+        ("student_marcus", "marcus.vance@agu.edu", "Marcus", "Vance", "SE-BS", "FA2025", "SP2028", "5.75", "29.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0003"),
+        ("student_priya", "priya.sharma@agu.edu", "Priya", "Sharma", "DS-BS", "FA2025", "SP2028", "9.80", "56.00", StudentRecordStatus.ACTIVE, advisor_robert, adv_robert_mem, "STU-2026-0004"),
+        ("student_jordan", "jordan.taylor@agu.edu", "Jordan", "Taylor", "CS-BS", "FA2024", "SP2028", "9.15", "88.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0005"),
+        ("student_david", "david.kim@agu.edu", "David", "Kim", "SE-BS", "FA2024", "SP2028", "8.90", "94.00", StudentRecordStatus.ACTIVE, advisor_alice, adv_alice_mem, "STU-2026-0006"),
+        ("student_chloe", "chloe.bennett@agu.edu", "Chloe", "Bennett", "CS-BS", "FA2026", "SP2028", "9.50", "15.00", StudentRecordStatus.ACTIVE, advisor_robert, adv_robert_mem, "STU-2026-0007"),
     ]
 
-    for u_name, email, first, last, p_code, enrol_term, grad_term, gpa, credits_earned, rec_status, adv_user, adv_mem in students_meta:
-        stu_u, stu_mem = get_or_create_user(u_name, email, first, last, Role.STUDENT)
+    for u_name, email, first, last, p_code, enrol_term, grad_term, gpa, credits_earned, rec_status, adv_user, adv_mem, stu_reg_no in students_meta:
+        stu_u, stu_mem = get_or_create_user(u_name, email, first, last, Role.STUDENT, reg_no=stu_reg_no)
         # Advisor Assignment
         AdvisorAssignment.objects.get_or_create(
             institution=inst,
@@ -1683,6 +1804,7 @@ def seed_database():
         ("Departments", Department),
         ("User Profiles", UserProfile),
         ("Institution Memberships", InstitutionMembership),
+        ("Sign-Up Requests", SignUpRequest),
         ("Advisor Assignments", AdvisorAssignment),
         ("Programmes", Programme),
         ("Curriculum Versions", CurriculumVersion),
@@ -1740,29 +1862,30 @@ def seed_database():
     print("   Username: hod_alan", flush=True)
     print("   Role:     Head of Department (HOD) - Computer Science & Systems", flush=True)
     print()
-    print("3. PROGRAMME COORDINATOR", flush=True)
-    print("   Username: coordinator_cora", flush=True)
-    print("   Role:     Director of Undergraduate Studies (COORDINATOR)", flush=True)
+    print("3. PROGRAMME COORDINATOR & MODERATOR", flush=True)
+    print("   Username: coordinator_cora | Reg ID: ADM-2026-0002 (COORDINATOR)", flush=True)
+    print("   Username: moderator_maya   | Reg ID: MOD-2026-0001 (MODERATOR)", flush=True)
+    print("   Pending Admin Approval: pending_mod_sam (MODERATOR), pending_hod_nina (HOD)", flush=True)
     print()
     print("4. FACULTY ACADEMIC ADVISORS", flush=True)
-    print("   Username: advisor_alice (Senior Faculty Advisor - Computer Science)", flush=True)
-    print("   Username: advisor_robert (Faculty Advisor - Data Science & AI)", flush=True)
+    print("   Username: advisor_alice  | Reg ID: FAC-2026-0003 (Senior Faculty Advisor - CS)", flush=True)
+    print("   Username: advisor_robert | Reg ID: FAC-2026-0004 (Faculty Advisor - DS & AI)", flush=True)
     print()
     print("5. DIVERSE STUDENT PERSONAS (FULL 30-40 DEGREE SUBJECTS)", flush=True)
     print("   a) Elena Rostova (Honors Senior - CS-BS)", flush=True)
-    print("      Username: student_elena  | 36 subjects (32 completed + 4 planned) | 9.85 CGPA | LOW Risk", flush=True)
+    print("      Username: student_elena  | Reg ID: STU-2026-0001 | 36 subjects | 9.85 CGPA | LOW Risk", flush=True)
     print("   b) Alex Rivera (Junior - CS-BS, Review Queue Scenario)", flush=True)
-    print("      Username: student_alex   | 36 subjects (18 completed + 4 IP + 14 planned) | 9.20 CGPA | SUBMITTED", flush=True)
+    print("      Username: student_alex   | Reg ID: STU-2026-0002 | 36 subjects | 9.20 CGPA | SUBMITTED", flush=True)
     print("   c) Jordan Taylor (Senior - CS-BS, Advisor Override Scenario)", flush=True)
-    print("      Username: student_jordan | 36 subjects (26 completed + 4 IP + 6 planned) | 9.15 CGPA | APPROVED", flush=True)
+    print("      Username: student_jordan | Reg ID: STU-2026-0005 | 36 subjects | 9.15 CGPA | APPROVED", flush=True)
     print("   d) Priya Sharma (Junior - DS-BS, Transfer Student Scenario)", flush=True)
-    print("      Username: student_priya  | 36 subjects (12 completed + 4 transfer + 2 exempt + 4 IP + 14 planned) | 9.80 CGPA", flush=True)
+    print("      Username: student_priya  | Reg ID: STU-2026-0004 | 36 subjects | 9.80 CGPA", flush=True)
     print("   e) Marcus Vance (Sophomore - SE-BS, Academic Risk & Recovery Scenario)", flush=True)
-    print("      Username: student_marcus | 36 subjects (9 completed + 3 IP + 24 planned) | 5.75 CGPA | CRITICAL Risk", flush=True)
+    print("      Username: student_marcus | Reg ID: STU-2026-0003 | 36 subjects | 5.75 CGPA | CRITICAL Risk", flush=True)
     print("   f) David Kim (Senior - SE-BS, DevOps Specialization)", flush=True)
-    print("      Username: student_david  | 36 subjects (28 completed + 8 planned) | 8.90 CGPA | APPROVED", flush=True)
+    print("      Username: student_david  | Reg ID: STU-2026-0006 | 36 subjects | 8.90 CGPA | APPROVED", flush=True)
     print("   g) Chloe Bennett (Freshman - CS-BS, 4-Year Full Honors Roadmap)", flush=True)
-    print("      Username: student_chloe  | 36 subjects (4 completed + 32 planned) | 9.50 CGPA | DRAFT", flush=True)
+    print("      Username: student_chloe  | Reg ID: STU-2026-0007 | 36 subjects | 9.50 CGPA | DRAFT", flush=True)
     print("-" * 80, flush=True)
 
 def main():

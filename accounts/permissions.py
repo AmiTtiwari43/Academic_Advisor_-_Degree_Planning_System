@@ -151,6 +151,27 @@ def is_system_admin(actor_user: User) -> bool:
     ).exists()
 
 
+def can_approve_signup_requests(
+    actor_user: User, institution: Institution | None = None
+) -> bool:
+    """
+    Determines if actor_user has Administrator permission to review and accept/reject
+    Moderator and HOD sign-up requests. Strictly limited to ADMIN and superusers.
+    """
+    if not actor_user.is_authenticated or not actor_user.is_active:
+        return False
+    if actor_user.is_superuser:
+        return True
+    qs = InstitutionMembership.objects.filter(
+        user=actor_user,
+        role=Role.ADMIN,
+        is_active=True,
+    )
+    if institution is not None:
+        qs = qs.filter(institution=institution)
+    return qs.exists()
+
+
 class IsAuthenticatedAndActive(permissions.BasePermission):
     def has_permission(self, request, view):
         return bool(request.user and request.user.is_authenticated and request.user.is_active)

@@ -1,11 +1,21 @@
+from django.contrib.auth import login
 from django.core.exceptions import ValidationError
 from drf_spectacular.utils import extend_schema
 from rest_framework import permissions, status
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.models import AdvisorAssignment, InstitutionMembership, Role, UserProfile
+from accounts.jwt_auth import create_jwt_pair, refresh_jwt_pair
+from accounts.models import (
+    AdvisorAssignment,
+    InstitutionMembership,
+    Role,
+    SignUpRequest,
+    UserProfile,
+)
 from accounts.permissions import (
+    can_approve_signup_requests,
     can_assign_advisor,
     can_manage_curriculum,
     can_view_student_record,
@@ -15,18 +25,29 @@ from accounts.serializers import (
     LoginSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
+    SignUpRequestSerializer,
+    SignUpReviewSerializer,
+    SignUpSerializer,
+    TokenRefreshSerializer,
     UserMeSerializer,
     UserProfileSerializer,
 )
 from accounts.services import (
+    approve_signup_request,
     assign_advisor,
     authenticate_and_login,
     confirm_password_reset,
     logout_user,
+    register_user,
+    reject_signup_request,
     request_password_reset,
     update_user_profile,
 )
-from accounts.throttling import LoginRateThrottle, PasswordResetRateThrottle
+from accounts.throttling import (
+    LoginRateThrottle,
+    PasswordResetRateThrottle,
+    SignUpRateThrottle,
+)
 from institutions.models import Institution
 
 
@@ -38,7 +59,7 @@ class LoginView(APIView):
     @extend_schema(
         request=LoginSerializer,
         responses={200: UserMeSerializer, 400: dict},
-        description="Authenticate user with username and password, starting a secure session.",
+        description="Authenticate user with username, email, or student registration ID, starting a session and issuing JWT tokens.",
     )
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
@@ -49,7 +70,244 @@ class LoginView(APIView):
                 username=serializer.validated_data["username"],
                 password=serializer.validated_data["password"],
             )
-            return Response(UserMeSerializer(user).data, status=status.HTTP_200_OK)
+            data = dict(UserMeSerializer(user).data)
+            data.update(create_jwt_pair(user))
+            return Response(data, status=status.HTTP_200_OK)
+        except ValidationError as e:
+            return Response(
+                {"detail": str(e.message if hasattr(e, "message") else e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+class TokenObtainView(APIView):
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [LoginRateThrottle]
+    serializer_class = LoginSerializer
+
+    @extend_schema(
+        request=LoginSerializer,
+        responses={200: dict, 400: dict},
+        description="Issue JWT access and refresh tokens for username, email, or student registration ID.",
+    )
+    def post(self, request):
+        serializer = LoginSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            user = authenticate_and_login(
+                None,
+                username=serializer.validated_data["username"],
+                password=serializer.validated_data["password"],
+            )
+            tokens = create_jwt_pair(user)
+            return Response(
+                {**tokens, "user": UserMeSerializer(user).data},
+                status=status.HTTP_200_OK,
+            )
+        except ValidationError as e:
+            return Response(
+                {"detail": str(e.message if hasattr(e, "message") else e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+class TokenRefreshView(APIView):
+    permission_classes = [permissions.AllowAny]
+    serializer_class = TokenRefreshSerializer
+
+    @extend_schema(
+        request=TokenRefreshSerializer,
+        responses={200: dict, 401: dict},
+        description="Refresh JWT access and refresh tokens using a valid refresh token.",
+    )
+    def post(self, request):
+        serializer = TokenRefreshSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            tokens = refresh_jwt_pair(serializer.validated_data["refresh"])
+            return Response(tokens, status=status.HTTP_200_OK)
+        except AuthenticationFailed as exc:
+            return Response(
+                {"detail": str(exc.detail)},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+
+class SignUpView(APIView):
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [SignUpRateThrottle]
+    serializer_class = SignUpSerializer
+
+    @extend_schema(
+        request=SignUpSerializer,
+        responses={201: dict, 400: dict},
+        description="Register a new user account. Moderator and HOD sign-up requests require Administrator approval.",
+    )
+    def post(self, request):
+        serializer = SignUpSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        val = serializer.validated_data
+        try:
+            user, signup_req, requires_approval = register_user(
+                username=val["username"],
+                email=val["email"],
+                password=val["password"],
+                first_name=val["first_name"],
+                last_name=val["last_name"],
+                institution_id=val["institution_id"],
+                role=val["role"],
+                registration_number=val.get("registration_number", ""),
+                phone_number=val.get("phone_number", ""),
+                notes=val.get("notes", ""),
+            )
+        except ValidationError as e:
+            detail = (
+                " ".join(e.messages)
+                if hasattr(e, "messages")
+                else str(e.message if hasattr(e, "message") else e)
+            )
+            return Response({"detail": detail}, status=status.HTTP_400_BAD_REQUEST)
+
+        if requires_approval:
+            return Response(
+                {
+                    "requires_approval": True,
+                    "request_status": signup_req.status,
+                    "detail": (
+                        f"Your {signup_req.requested_role} sign-up request has been submitted "
+                        "and is pending Administrator approval."
+                    ),
+                    "signup_request": SignUpRequestSerializer(signup_req).data,
+                },
+                status=status.HTTP_201_CREATED,
+            )
+
+        login(request, user)
+        data = dict(UserMeSerializer(user).data)
+        data.update(create_jwt_pair(user))
+        data["requires_approval"] = False
+        data["request_status"] = signup_req.status
+        return Response(data, status=status.HTTP_201_CREATED)
+
+
+class SignUpRequestListView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = SignUpRequestSerializer
+
+    @extend_schema(
+        responses={200: SignUpRequestSerializer(many=True), 403: dict},
+        description="List Moderator and HOD sign-up requests (Administrator access only).",
+    )
+    def get(self, request):
+        if not can_approve_signup_requests(request.user):
+            return Response(
+                {"detail": "Only Administrators can review sign-up requests."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        qs = SignUpRequest.objects.select_related(
+            "user", "institution", "reviewed_by"
+        )
+        if not request.user.is_superuser:
+            admin_inst_ids = InstitutionMembership.objects.filter(
+                user=request.user,
+                role=Role.ADMIN,
+                is_active=True,
+            ).values_list("institution_id", flat=True)
+            qs = qs.filter(institution_id__in=admin_inst_ids)
+
+        status_filter = request.query_params.get("status")
+        if status_filter and status_filter.upper() != "ALL":
+            qs = qs.filter(status=status_filter.upper())
+
+        return Response(
+            SignUpRequestSerializer(qs, many=True).data, status=status.HTTP_200_OK
+        )
+
+
+class SignUpRequestApproveView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = SignUpReviewSerializer
+
+    @extend_schema(
+        request=SignUpReviewSerializer,
+        responses={200: SignUpRequestSerializer, 400: dict, 403: dict, 404: dict},
+        description="Approve a pending Moderator or HOD sign-up request (Administrator access only).",
+    )
+    def post(self, request, pk):
+        if not can_approve_signup_requests(request.user):
+            return Response(
+                {"detail": "Only Administrators can approve sign-up requests."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        signup_req = (
+            SignUpRequest.objects.select_related("user", "institution", "reviewed_by")
+            .filter(id=pk)
+            .first()
+        )
+        if not signup_req:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not can_approve_signup_requests(request.user, signup_req.institution):
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        serializer = SignUpReviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            updated = approve_signup_request(
+                signup_req,
+                request.user,
+                review_notes=serializer.validated_data.get("review_notes", ""),
+            )
+            return Response(
+                SignUpRequestSerializer(updated).data, status=status.HTTP_200_OK
+            )
+        except ValidationError as e:
+            return Response(
+                {"detail": str(e.message if hasattr(e, "message") else e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+class SignUpRequestRejectView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = SignUpReviewSerializer
+
+    @extend_schema(
+        request=SignUpReviewSerializer,
+        responses={200: SignUpRequestSerializer, 400: dict, 403: dict, 404: dict},
+        description="Reject a pending Moderator or HOD sign-up request (Administrator access only).",
+    )
+    def post(self, request, pk):
+        if not can_approve_signup_requests(request.user):
+            return Response(
+                {"detail": "Only Administrators can reject sign-up requests."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        signup_req = (
+            SignUpRequest.objects.select_related("user", "institution", "reviewed_by")
+            .filter(id=pk)
+            .first()
+        )
+        if not signup_req:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not can_approve_signup_requests(request.user, signup_req.institution):
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        serializer = SignUpReviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            updated = reject_signup_request(
+                signup_req,
+                request.user,
+                review_notes=serializer.validated_data.get("review_notes", ""),
+            )
+            return Response(
+                SignUpRequestSerializer(updated).data, status=status.HTTP_200_OK
+            )
         except ValidationError as e:
             return Response(
                 {"detail": str(e.message if hasattr(e, "message") else e)},

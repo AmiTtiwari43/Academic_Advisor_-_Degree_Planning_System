@@ -1,6 +1,11 @@
 from django.contrib import admin
 
-from accounts.models import AdvisorAssignment, InstitutionMembership, UserProfile
+from accounts.models import (
+    AdvisorAssignment,
+    InstitutionMembership,
+    SignUpRequest,
+    UserProfile,
+)
 from accounts.permissions import is_system_admin
 
 
@@ -34,3 +39,10 @@ class AdvisorAssignmentAdmin(admin.ModelAdmin):
     list_display = ("advisor", "student", "institution", "is_active", "assigned_at")
     list_filter = ("institution", "is_active")
     search_fields = ("advisor__user__username", "student__user__username")
+
+
+@admin.register(SignUpRequest)
+class SignUpRequestAdmin(admin.ModelAdmin):
+    list_display = ("user", "institution", "requested_role", "status", "reviewed_by", "created_at")
+    list_filter = ("institution", "requested_role", "status")
+    search_fields = ("user__username", "user__email", "registration_number")

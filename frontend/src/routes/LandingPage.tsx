@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { BookOpen, Calendar, CheckCircle2, Shield, Users, AlertCircle } from 'lucide-react';
 import styles from './LandingPage.module.css';
 import { Button } from '../components/Button/Button';
@@ -33,8 +33,13 @@ export const LandingPage: React.FC = () => {
     try {
       await login({ username: identifier.trim(), password });
       navigate('/dashboard');
-    } catch {
-      setError('Invalid credentials. Please verify your username and password.');
+    } catch (err: unknown) {
+      const msg =
+        err && typeof err === 'object' && 'payload' in err
+          ? (err as { payload: { detail?: string; message?: string } }).payload.detail ||
+            (err as { payload: { detail?: string; message?: string } }).payload.message
+          : null;
+      setError(msg || 'Invalid credentials. Please verify your username and password.');
     } finally {
       setIsSubmitting(false);
     }
@@ -124,11 +129,11 @@ export const LandingPage: React.FC = () => {
 
             <form onSubmit={handleSignIn} className={styles.authForm}>
               <Input
-                label="Institutional Username or Email"
+                label="Username, Email, or Registration ID"
                 type="text"
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="e.g. student_alex or alex@agu.edu"
+                placeholder="e.g. STU-2026-0005, student_alex, or alex@agu.edu"
                 required
                 disabled={isSubmitting}
               />
@@ -155,6 +160,13 @@ export const LandingPage: React.FC = () => {
               >
                 {isSubmitting ? 'Authenticating...' : 'Sign In to Workspace'}
               </Button>
+
+              <div style={{ textAlign: 'center', fontSize: '0.85rem', marginTop: '4px' }}>
+                New user?{' '}
+                <Link to="/signup" style={{ color: '#0E7577', fontWeight: 600 }}>
+                  Create an account (Sign Up)
+                </Link>
+              </div>
             </form>
 
             <div className={styles.quickLoginSection}>

@@ -10,12 +10,32 @@ export const LoginPage: React.FC = () => {
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!username.trim() || !password) {
+    const trimmed = username.trim();
+    let hasValidationError = false;
+    setUsernameError(null);
+    setPasswordError(null);
+
+    if (!trimmed) {
+      setUsernameError('Username, institutional email, or registration ID is required.');
+      hasValidationError = true;
+    } else if (trimmed.length < 3) {
+      setUsernameError('Identifier must be at least 3 characters.');
+      hasValidationError = true;
+    }
+
+    if (!password) {
+      setPasswordError('Password is required.');
+      hasValidationError = true;
+    }
+
+    if (hasValidationError) {
       setError('Please provide both username and password.');
       return;
     }
@@ -24,7 +44,7 @@ export const LoginPage: React.FC = () => {
     setIsSubmitting(true);
 
     try {
-      await login({ username, password });
+      await login({ username: trimmed, password });
       navigate('/dashboard');
     } catch (err: unknown) {
       const errorMsg =
@@ -44,7 +64,7 @@ export const LoginPage: React.FC = () => {
         <div className={styles.header}>
           <h1 className={styles.title}>Academic Sign In</h1>
           <p className={styles.subtitle}>
-            Enter your institutional credentials to access your degree plan and advising portal
+            Sign in with your university registration ID, username, or institutional email
           </p>
         </div>
 
@@ -54,14 +74,19 @@ export const LoginPage: React.FC = () => {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className={styles.form}>
+        <form onSubmit={handleSubmit} className={styles.form} noValidate>
           <Input
             id="username-input"
-            label="Institutional Username or ID"
+            label="Institutional Username or ID (Email / Reg. No.)"
             type="text"
             value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            placeholder="e.g. s102938 or jsmith"
+            onChange={(e) => {
+              setUsername(e.target.value);
+              if (usernameError) setUsernameError(null);
+            }}
+            placeholder="e.g. STU-2026-0005, student_alex, or alex@agu.edu"
+            helperText="Students may sign in using their university-assigned Registration ID."
+            errorMessage={usernameError || undefined}
             required
             disabled={isSubmitting}
             autoComplete="username"
@@ -72,8 +97,12 @@ export const LoginPage: React.FC = () => {
             label="Password"
             type="password"
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (passwordError) setPasswordError(null);
+            }}
             placeholder="••••••••••••"
+            errorMessage={passwordError || undefined}
             required
             disabled={isSubmitting}
             autoComplete="current-password"
@@ -82,6 +111,9 @@ export const LoginPage: React.FC = () => {
           <div className={styles.actions}>
             <Link to="/forgot-password" className={styles.link}>
               Forgot password?
+            </Link>
+            <Link to="/signup" className={styles.link}>
+              Create account / Sign Up
             </Link>
           </div>
 
@@ -96,7 +128,7 @@ export const LoginPage: React.FC = () => {
         </form>
 
         <div className={styles.footer}>
-          Protected by institutional session security and multi-tenant isolation.
+          Protected by JWT bearer authentication and multi-tenant isolation.
         </div>
       </div>
     </div>

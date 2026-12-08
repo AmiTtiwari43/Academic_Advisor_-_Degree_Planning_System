@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 
 from academic_records.models import (
     AcademicTerm,
@@ -46,6 +47,9 @@ def clean_ai_test_environment(monkeypatch):
     """
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("SECONDARY_AI_API_KEY", raising=False)
+    cache.clear()
+    yield
+    cache.clear()
 
 
 @pytest.fixture

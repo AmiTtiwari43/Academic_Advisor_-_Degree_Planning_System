@@ -49,6 +49,51 @@ export interface UserMe {
   memberships: InstitutionMembershipSummary[];
   is_staff: boolean;
   is_superuser: boolean;
+  access?: string;
+  refresh?: string;
+}
+
+export interface SignUpPayload {
+  username: string;
+  email: string;
+  password: string;
+  confirm_password: string;
+  first_name: string;
+  last_name: string;
+  institution_id: string;
+  role: Exclude<Role, 'ADMIN'>;
+  registration_number?: string;
+  phone_number?: string;
+  notes?: string;
+}
+
+export interface SignUpRequestItem {
+  id: string;
+  institution: string;
+  institution_name: string;
+  institution_code: string;
+  user: string | number;
+  username: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  requested_role: Role;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  registration_number: string;
+  notes: string;
+  reviewed_by?: string | number | null;
+  reviewed_by_username?: string | null;
+  reviewed_at?: string | null;
+  review_notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SignUpResponse extends Partial<UserMe> {
+  requires_approval: boolean;
+  request_status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  detail?: string;
+  signup_request?: SignUpRequestItem;
 }
 
 export interface UserProfileData {

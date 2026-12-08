@@ -1,6 +1,6 @@
+import re
 from typing import Optional
 
-from django.db import transaction
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
@@ -8,17 +8,42 @@ from django.contrib.auth.tokens import default_token_generator
 from django.contrib.sessions.models import Session
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
+from django.db import transaction
+from django.db.models import F
+from django.utils import timezone
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 
-from accounts.models import AdvisorAssignment, InstitutionMembership, Role, UserProfile
+from accounts.models import (
+    AdvisorAssignment,
+    InstitutionMembership,
+    Role,
+    SignUpRequest,
+    SignUpRequestStatus,
+    UserProfile,
+)
 from institutions.models import Institution
+
+APPROVAL_REQUIRED_SIGNUP_ROLES = {Role.MODERATOR, Role.HOD}
+ALLOWED_SIGNUP_ROLES = {
+    Role.STUDENT,
+    Role.ADVISOR,
+    Role.MENTOR,
+    Role.COORDINATOR,
+    Role.HOD,
+    Role.MODERATOR,
+}
+REGISTRATION_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$")
 
 
 def invalidate_user_sessions(user: User) -> None:
     """
-    Terminates all active Django sessions associated with the given user.
+    Terminates all active Django sessions and revokes existing JWT tokens for the given user.
     """
+    profile, created = UserProfile.objects.get_or_create(user=user)
+    if not created:
+        UserProfile.objects.filter(pk=profile.pk).update(token_version=F("token_version") + 1)
+
     for session in Session.objects.iterator():
         try:
             data = session.get_decoded()
@@ -28,17 +53,61 @@ def invalidate_user_sessions(user: User) -> None:
             continue
 
 
+def _resolve_user_by_identifier(identifier: str) -> Optional[User]:
+    """
+    Resolves a User from username, email, or student university registration_number.
+    """
+    ident = identifier.strip()
+    if not ident:
+        return None
+
+    user = User.objects.filter(username=ident).first()
+    if user:
+        return user
+
+    if "@" in ident:
+        user = User.objects.filter(email__iexact=ident).first()
+        if user:
+            return user
+
+    profile = (
+        UserProfile.objects.select_related("user")
+        .filter(registration_number__iexact=ident)
+        .first()
+    )
+    if profile:
+        return profile.user
+
+    return User.objects.filter(username__iexact=ident).first()
+
+
 def authenticate_and_login(request, username: str, password: str) -> User:
     """
     Authenticates user credentials and verifies active membership.
+    Supports username, institutional email, and university registration ID.
     On success, starts a session; on failure, raises ValidationError.
-    Supports both username and institutional email identifier.
     """
-    user = authenticate(request, username=username, password=password)
-    if not user and "@" in username:
-        matched_user = User.objects.filter(email__iexact=username).first()
+    ident = username.strip()
+    user = authenticate(request, username=ident, password=password)
+    if not user:
+        matched_user = _resolve_user_by_identifier(ident)
         if matched_user:
-            user = authenticate(request, username=matched_user.username, password=password)
+            if matched_user.is_active:
+                user = authenticate(request, username=matched_user.username, password=password)
+            elif matched_user.check_password(password):
+                pending_req = (
+                    SignUpRequest.objects.filter(user=matched_user)
+                    .order_by("-created_at")
+                    .first()
+                )
+                if pending_req and pending_req.status == SignUpRequestStatus.PENDING:
+                    raise ValidationError(
+                        "Your account request is pending Administrator approval."
+                    )
+                if pending_req and pending_req.status == SignUpRequestStatus.REJECTED:
+                    raise ValidationError(
+                        "Your account request was declined by an Administrator."
+                    )
 
     if not user or not user.is_active:
         raise ValidationError("Invalid credentials.")
@@ -49,16 +118,33 @@ def authenticate_and_login(request, username: str, password: str) -> User:
             is_active=True,
         ).exists()
         if not has_active_membership:
+            pending_req = (
+                SignUpRequest.objects.filter(user=user)
+                .order_by("-created_at")
+                .first()
+            )
+            if pending_req and pending_req.status == SignUpRequestStatus.PENDING:
+                raise ValidationError(
+                    "Your account request is pending Administrator approval."
+                )
             raise ValidationError("User has no active institutional membership.")
 
-    login(request, user)
+    if request is not None:
+        login(request, user)
     return user
 
 
 def logout_user(request) -> None:
     """
-    Logs out the current session.
+    Logs out the current session and revokes active JWTs for the authenticated user.
     """
+    user = getattr(request, "user", None)
+    if user and getattr(user, "is_authenticated", False):
+        profile, created = UserProfile.objects.get_or_create(user=user)
+        if not created:
+            UserProfile.objects.filter(pk=profile.pk).update(
+                token_version=F("token_version") + 1
+            )
     logout(request)
 
 
@@ -187,3 +273,197 @@ def assign_advisor(
         defaults={"is_active": True},
     )
     return assignment
+
+
+@transaction.atomic
+def register_user(
+    *,
+    username: str,
+    email: str,
+    password: str,
+    first_name: str,
+    last_name: str,
+    institution_id,
+    role: str = Role.STUDENT,
+    registration_number: str = "",
+    phone_number: str = "",
+    notes: str = "",
+) -> tuple[User, SignUpRequest, bool]:
+    """
+    Registers a new institutional user account.
+    - Students (and non-approval staff roles) are activated immediately.
+    - Moderators and HODs require Administrator approval (created as PENDING & inactive).
+    - Self-registration as ADMIN is strictly rejected.
+    """
+    clean_username = username.strip()
+    clean_email = email.strip().lower()
+    clean_first = first_name.strip()
+    clean_last = last_name.strip()
+    clean_role = role.strip().upper()
+    clean_reg = registration_number.strip().upper()
+
+    if clean_role == Role.ADMIN:
+        raise ValidationError("Administrator accounts cannot be created via public sign-up.")
+
+    if clean_role not in ALLOWED_SIGNUP_ROLES:
+        raise ValidationError("Selected institutional role is invalid.")
+
+    institution = Institution.objects.filter(id=institution_id, is_active=True).first()
+    if not institution:
+        raise ValidationError("Selected institution was not found or is inactive.")
+
+    if User.objects.filter(username__iexact=clean_username).exists():
+        raise ValidationError("An account with this username already exists.")
+
+    if User.objects.filter(email__iexact=clean_email).exists():
+        raise ValidationError("An account with this email already exists.")
+
+    if clean_reg:
+        if not REGISTRATION_ID_PATTERN.match(clean_reg):
+            raise ValidationError(
+                "Registration ID must be 3-64 characters (letters, numbers, hyphens, or underscores)."
+            )
+        if UserProfile.objects.filter(registration_number__iexact=clean_reg).exists():
+            raise ValidationError("This university registration ID is already registered.")
+
+    temp_user = User(
+        username=clean_username,
+        email=clean_email,
+        first_name=clean_first,
+        last_name=clean_last,
+    )
+    validate_password(password, user=temp_user)
+
+    requires_approval = clean_role in APPROVAL_REQUIRED_SIGNUP_ROLES
+    user = User.objects.create_user(
+        username=clean_username,
+        email=clean_email,
+        password=password,
+        first_name=clean_first,
+        last_name=clean_last,
+        is_active=not requires_approval,
+    )
+
+    InstitutionMembership.objects.create(
+        user=user,
+        institution=institution,
+        role=clean_role,
+        is_active=not requires_approval,
+    )
+
+    profile = UserProfile.objects.create(
+        user=user,
+        phone_number=phone_number.strip(),
+        preferred_name=f"{clean_first} {clean_last}".strip(),
+        registration_number=clean_reg,
+    )
+    if not profile.registration_number:
+        profile.get_or_generate_registration_number()
+
+    signup_req = SignUpRequest.objects.create(
+        institution=institution,
+        user=user,
+        requested_role=clean_role,
+        status=(
+            SignUpRequestStatus.PENDING
+            if requires_approval
+            else SignUpRequestStatus.APPROVED
+        ),
+        registration_number=profile.registration_number,
+        notes=notes.strip(),
+    )
+
+    if clean_role == Role.STUDENT:
+        try:
+            from academic_records.models import AcademicTerm, StudentRecord, StudentRecordStatus
+            from curriculum.models import CurriculumStatus, CurriculumVersion
+
+            published_cv = (
+                CurriculumVersion.objects.filter(
+                    institution=institution, status=CurriculumStatus.PUBLISHED
+                )
+                .select_related("programme")
+                .first()
+            )
+            active_term = AcademicTerm.objects.filter(
+                institution=institution, is_active=True
+            ).first() or AcademicTerm.objects.filter(institution=institution).first()
+            if published_cv and active_term:
+                StudentRecord.objects.get_or_create(
+                    institution=institution,
+                    student=user,
+                    programme=published_cv.programme,
+                    defaults={
+                        "pinned_curriculum": published_cv,
+                        "enrollment_term": active_term,
+                        "status": StudentRecordStatus.ACTIVE,
+                    },
+                )
+        except Exception:
+            pass
+
+    return user, signup_req, requires_approval
+
+
+@transaction.atomic
+def approve_signup_request(
+    signup_request: SignUpRequest, admin_user: User, review_notes: str = ""
+) -> SignUpRequest:
+    """
+    Approves a pending Moderator or HOD sign-up request, activating the user and membership.
+    """
+    if signup_request.status != SignUpRequestStatus.PENDING:
+        raise ValidationError(
+            f"Sign-up request has already been {signup_request.status.lower()}."
+        )
+
+    user = signup_request.user
+    user.is_active = True
+    user.save(update_fields=["is_active"])
+
+    membership, created = InstitutionMembership.objects.get_or_create(
+        user=user,
+        institution=signup_request.institution,
+        role=signup_request.requested_role,
+        defaults={"is_active": True},
+    )
+    if not created and not membership.is_active:
+        membership.is_active = True
+        membership.save(update_fields=["is_active"])
+
+    signup_request.status = SignUpRequestStatus.APPROVED
+    signup_request.reviewed_by = admin_user
+    signup_request.reviewed_at = timezone.now()
+    signup_request.review_notes = review_notes.strip()
+    signup_request.save(
+        update_fields=["status", "reviewed_by", "reviewed_at", "review_notes", "updated_at"]
+    )
+    return signup_request
+
+
+@transaction.atomic
+def reject_signup_request(
+    signup_request: SignUpRequest, admin_user: User, review_notes: str = ""
+) -> SignUpRequest:
+    """
+    Rejects a pending Moderator or HOD sign-up request, keeping the account inactive.
+    """
+    if signup_request.status != SignUpRequestStatus.PENDING:
+        raise ValidationError(
+            f"Sign-up request has already been {signup_request.status.lower()}."
+        )
+
+    InstitutionMembership.objects.filter(
+        user=signup_request.user,
+        institution=signup_request.institution,
+        role=signup_request.requested_role,
+    ).update(is_active=False)
+
+    signup_request.status = SignUpRequestStatus.REJECTED
+    signup_request.reviewed_by = admin_user
+    signup_request.reviewed_at = timezone.now()
+    signup_request.review_notes = review_notes.strip()
+    signup_request.save(
+        update_fields=["status", "reviewed_by", "reviewed_at", "review_notes", "updated_at"]
+    )
+    return signup_request

@@ -1,6 +1,13 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
 import { authApi, LoginCredentials } from '../api/auth';
-import { InstitutionMembershipSummary, Role, UserMe } from '../types';
+import { clearJwtTokens, setJwtTokens } from '../api/client';
+import {
+  InstitutionMembershipSummary,
+  Role,
+  SignUpPayload,
+  SignUpResponse,
+  UserMe,
+} from '../types';
 import { toUnifiedRole, getRoleDisplayName, UnifiedRole } from '../utils/rbac';
 
 export interface AuthContextType {
@@ -15,6 +22,7 @@ export interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (credentials: LoginCredentials) => Promise<void>;
+  register?: (payload: SignUpPayload) => Promise<SignUpResponse>;
   logout: () => Promise<void>;
   switchMembership: (membershipId: string) => void;
   hasRole: (roles: Role | Role[]) => boolean;
@@ -43,6 +51,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setActiveMembership(null);
       }
     } catch {
+      clearJwtTokens();
       setUser(null);
       setActiveMembership(null);
     } finally {
@@ -56,6 +65,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const login = async (credentials: LoginCredentials) => {
     const userData = await authApi.login(credentials);
+    if (userData.access || userData.refresh) {
+      setJwtTokens(userData.access, userData.refresh);
+    }
     setUser(userData);
     if (userData.memberships && userData.memberships.length > 0) {
       setActiveMembership(userData.memberships[0]);
@@ -64,10 +76,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const register = async (payload: SignUpPayload): Promise<SignUpResponse> => {
+    const response = await authApi.register(payload);
+    if (!response.requires_approval && response.id) {
+      if (response.access || response.refresh) {
+        setJwtTokens(response.access, response.refresh);
+      }
+      const userObj = response as UserMe;
+      setUser(userObj);
+      if (userObj.memberships && userObj.memberships.length > 0) {
+        setActiveMembership(userObj.memberships[0]);
+      } else {
+        setActiveMembership(null);
+      }
+    }
+    return response;
+  };
+
   const logout = async () => {
     try {
       await authApi.logout();
     } finally {
+      clearJwtTokens();
       setUser(null);
       setActiveMembership(null);
     }
@@ -115,6 +145,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAuthenticated: !!user,
         isLoading,
         login,
+        register,
         logout,
         switchMembership,
         hasRole,

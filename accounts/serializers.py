@@ -1,12 +1,81 @@
 from django.contrib.auth.models import User
 from rest_framework import serializers
 
-from accounts.models import AdvisorAssignment, InstitutionMembership, Role, UserProfile
+from accounts.models import (
+    AdvisorAssignment,
+    InstitutionMembership,
+    Role,
+    SignUpRequest,
+    UserProfile,
+)
 
 
 class LoginSerializer(serializers.Serializer):
-    username = serializers.CharField(required=True)
+    username = serializers.CharField(required=False, allow_blank=False)
+    identifier = serializers.CharField(required=False, allow_blank=False)
+    registration_number = serializers.CharField(required=False, allow_blank=False)
     password = serializers.CharField(required=True, write_only=True)
+
+    def validate(self, attrs):
+        ident = (
+            attrs.get("username")
+            or attrs.get("identifier")
+            or attrs.get("registration_number")
+            or ""
+        ).strip()
+        if not ident:
+            raise serializers.ValidationError(
+                {"username": "Username, email, or university registration ID is required."}
+            )
+        attrs["username"] = ident
+        return attrs
+
+
+class SignUpSerializer(serializers.Serializer):
+    username = serializers.CharField(required=True, min_length=3, max_length=150)
+    email = serializers.EmailField(required=True)
+    password = serializers.CharField(required=True, write_only=True, min_length=12)
+    confirm_password = serializers.CharField(required=True, write_only=True)
+    first_name = serializers.CharField(required=True, min_length=1, max_length=150)
+    last_name = serializers.CharField(required=True, min_length=1, max_length=150)
+    institution_id = serializers.UUIDField(required=True)
+    role = serializers.ChoiceField(
+        choices=[
+            (Role.STUDENT, "Student"),
+            (Role.ADVISOR, "Faculty Advisor"),
+            (Role.MENTOR, "Mentor"),
+            (Role.COORDINATOR, "Programme Coordinator"),
+            (Role.HOD, "Head of Department"),
+            (Role.MODERATOR, "Moderator"),
+        ],
+        default=Role.STUDENT,
+    )
+    registration_number = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=64
+    )
+    phone_number = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=32
+    )
+    notes = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=500
+    )
+
+    def validate(self, attrs):
+        if attrs.get("password") != attrs.get("confirm_password"):
+            raise serializers.ValidationError(
+                {"confirm_password": "Passwords do not match."}
+            )
+        return attrs
+
+
+class TokenRefreshSerializer(serializers.Serializer):
+    refresh = serializers.CharField(required=True)
+
+
+class SignUpReviewSerializer(serializers.Serializer):
+    review_notes = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=500
+    )
 
 
 class PasswordResetRequestSerializer(serializers.Serializer):
@@ -203,3 +272,40 @@ class AdvisorAssignmentSerializer(serializers.ModelSerializer):
     def get_student_registration_number(self, obj: AdvisorAssignment) -> str:
         profile = getattr(obj.student.user, "profile", None)
         return profile.get_or_generate_registration_number() if profile else f"STU-2026-{obj.student.user_id:04d}"
+
+
+class SignUpRequestSerializer(serializers.ModelSerializer):
+    username = serializers.CharField(source="user.username", read_only=True)
+    email = serializers.EmailField(source="user.email", read_only=True)
+    first_name = serializers.CharField(source="user.first_name", read_only=True)
+    last_name = serializers.CharField(source="user.last_name", read_only=True)
+    institution_name = serializers.CharField(source="institution.name", read_only=True)
+    institution_code = serializers.CharField(source="institution.code", read_only=True)
+    reviewed_by_username = serializers.CharField(
+        source="reviewed_by.username", read_only=True, default=None
+    )
+
+    class Meta:
+        model = SignUpRequest
+        fields = [
+            "id",
+            "institution",
+            "institution_name",
+            "institution_code",
+            "user",
+            "username",
+            "email",
+            "first_name",
+            "last_name",
+            "requested_role",
+            "status",
+            "registration_number",
+            "notes",
+            "reviewed_by",
+            "reviewed_by_username",
+            "reviewed_at",
+            "review_notes",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields

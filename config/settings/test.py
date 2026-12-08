@@ -20,7 +20,8 @@ SESSION_COOKIE_SECURE = False
 CSRF_COOKIE_SECURE = False
 
 # Expand throttle rates for fast automated test execution
-REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["assistant"] = "5000/minute"
+REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["assistant"] = "5000/minute"  # noqa: F405
+REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["signup"] = "500/minute"  # noqa: F405
 
 # Unit tests default to deterministic engine unless mocked
 GEMINI_API_KEY = ""

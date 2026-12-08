@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BrowserRouter } from 'react-router-dom';
 import { DashboardPage } from '../DashboardPage';
 import { academicRecordsApi } from '../../api/academicRecords';
+import { authApi } from '../../api/auth';
 import { advisingApi } from '../../api/advising';
 import { curriculumApi } from '../../api/curriculum';
 import { analyticsApi } from '../../api/analytics';
@@ -426,6 +427,92 @@ describe('DashboardPage Component', () => {
     fireEvent.click(screen.getByRole('button', { name: /Delete term 2026-FALL/i }));
     await waitFor(() => {
       expect(academicRecordsApi.deleteTerm).toHaveBeenCalledWith('term-1');
+    });
+  });
+
+  it('allows Admin to approve and reject pending Moderator and HOD sign-up requests', async () => {
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    vi.spyOn(authContext, 'useAuth').mockReturnValue({
+      user: {
+        id: 'u-admin',
+        username: 'admin_super',
+        email: 'admin@msu.edu',
+        first_name: 'Arthur',
+        last_name: 'Pendelton',
+        preferred_name: 'Arthur Pendelton',
+        phone_number: '',
+        memberships: [],
+        is_staff: true,
+        is_superuser: false,
+      },
+      activeMembership: {
+        id: 'm-admin',
+        institution_id: 'inst-1',
+        institution_name: 'Metropolitan State University',
+        institution_code: 'MSU',
+        role: 'ADMIN',
+        is_active: true,
+      },
+      activeRole: 'ADMIN',
+      unifiedRole: 'MODERATOR',
+      isModerator: true,
+      isAuthenticated: true,
+      isLoading: false,
+      login: vi.fn(),
+      logout: vi.fn(),
+      switchMembership: vi.fn(),
+      hasRole: vi.fn(),
+      refreshUser: vi.fn(),
+    });
+
+    const pendingReq = {
+      id: 'req-hod-1',
+      institution: 'inst-1',
+      institution_name: 'Metropolitan State University',
+      institution_code: 'MSU',
+      user: '99',
+      username: 'dr_hod_new',
+      email: 'hod_new@msu.edu',
+      first_name: 'Elena',
+      last_name: 'Vance',
+      requested_role: 'HOD' as const,
+      status: 'PENDING' as const,
+      registration_number: '',
+      notes: 'Department Chair',
+      review_notes: '',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    };
+
+    vi.spyOn(academicRecordsApi, 'getTerms').mockResolvedValue([]);
+    vi.spyOn(academicRecordsApi, 'getStudentRecords').mockResolvedValue([]);
+    vi.spyOn(advisingApi, 'fetchQueue').mockResolvedValue([]);
+    vi.spyOn(analyticsApi, 'getOverview').mockResolvedValue(null as never);
+    vi.spyOn(analyticsApi, 'getProgrammeProgress').mockResolvedValue(null as never);
+    vi.spyOn(curriculumApi, 'getProgrammes').mockResolvedValue([]);
+    vi.spyOn(curriculumApi, 'getCourses').mockResolvedValue([]);
+    vi.spyOn(authApi, 'getSignUpRequests').mockResolvedValue([pendingReq]);
+    vi.spyOn(authApi, 'approveSignUpRequest').mockResolvedValue({
+      ...pendingReq,
+      status: 'APPROVED',
+      reviewed_by_username: 'admin_super',
+    });
+
+    render(
+      <BrowserRouter>
+        <DashboardPage />
+      </BrowserRouter>
+    );
+
+    expect(await screen.findByText(/Moderator & HOD Sign-Up Requests/i)).toBeInTheDocument();
+    expect(screen.getByText('dr_hod_new')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Approve signup dr_hod_new/i }));
+    await waitFor(() => {
+      expect(authApi.approveSignUpRequest).toHaveBeenCalledWith(
+        'req-hod-1',
+        'Approved by Administrator'
+      );
     });
   });
 });

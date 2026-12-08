@@ -8,6 +8,7 @@ import { PublicLayout } from '../layouts/PublicLayout';
 import { AppLayout } from '../layouts/AppLayout';
 import { LandingPage } from '../routes/LandingPage';
 import { LoginPage } from '../routes/LoginPage';
+import { SignUpPage } from '../routes/SignUpPage';
 import { ForgotPasswordPage } from '../routes/ForgotPasswordPage';
 import { ResetPasswordPage } from '../routes/ResetPasswordPage';
 import { AccessDeniedPage } from '../routes/AccessDeniedPage';
@@ -41,6 +42,8 @@ export const App: React.FC = () => {
               <Route element={<PublicLayout />}>
                 <Route path="/" element={<LandingPage />} />
                 <Route path="/login" element={<LoginPage />} />
+                <Route path="/signup" element={<SignUpPage />} />
+                <Route path="/register" element={<SignUpPage />} />
                 <Route path="/forgot-password" element={<ForgotPasswordPage />} />
                 <Route path="/reset-password" element={<ResetPasswordPage />} />
               </Route>

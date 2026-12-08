@@ -27,3 +27,17 @@ class PasswordResetRateThrottle(SimpleRateThrottle):
             "scope": self.scope,
             "ident": self.get_ident(request),
         }
+
+
+class SignUpRateThrottle(SimpleRateThrottle):
+    """
+    Rate throttle applied to account sign-up requests per IP address.
+    """
+
+    scope = "signup"
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {
+            "scope": self.scope,
+            "ident": self.get_ident(request),
+        }

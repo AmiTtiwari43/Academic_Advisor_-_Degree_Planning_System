@@ -31,6 +31,7 @@ class UserProfile(models.Model):
     phone_number = models.CharField(max_length=32, blank=True, default="")
     preferred_name = models.CharField(max_length=128, blank=True, default="")
     registration_number = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    token_version = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -139,3 +140,49 @@ class AdvisorAssignment(TenantModel):
 
     def __str__(self):
         return f"Advisor {self.advisor.user.username} -> Student {self.student.user.username} ({self.institution.code})"
+
+
+class SignUpRequestStatus(models.TextChoices):
+    PENDING = "PENDING", "Pending Admin Approval"
+    APPROVED = "APPROVED", "Approved"
+    REJECTED = "REJECTED", "Rejected"
+
+
+class SignUpRequest(TenantModel):
+    """
+    Stores institutional account sign-up requests (especially Moderator and HOD requests
+    requiring Administrator approval before sign-in is permitted).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="signup_requests",
+    )
+    requested_role = models.CharField(max_length=32, choices=Role.choices)
+    status = models.CharField(
+        max_length=20,
+        choices=SignUpRequestStatus.choices,
+        default=SignUpRequestStatus.PENDING,
+        db_index=True,
+    )
+    registration_number = models.CharField(max_length=64, blank=True, default="")
+    notes = models.TextField(blank=True, default="")
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reviewed_signup_requests",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"SignUpRequest({self.user.username} -> {self.requested_role} [{self.status}])"

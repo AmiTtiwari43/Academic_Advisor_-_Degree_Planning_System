@@ -29,6 +29,8 @@ import {
   Input,
   Skeleton,
 } from '../components';
+import { authApi } from '../api/auth';
+import { SignUpRequestItem } from '../types';
 import { useAuth } from '../context/AuthContext';
 import {
   academicRecordsApi,
@@ -95,6 +97,7 @@ export const DashboardPage: React.FC = () => {
   const [termEndDate, setTermEndDate] = useState('2026-12-15');
   const [termActive, setTermActive] = useState<boolean>(true);
   const [isSubmittingTerm, setIsSubmittingTerm] = useState(false);
+  const [signUpRequests, setSignUpRequests] = useState<SignUpRequestItem[]>([]);
 
   const addToast = (toast: Omit<ToastProps, 'onClose' | 'id'>) => {
     const id = Math.random().toString(36).substring(2, 9);
@@ -183,7 +186,8 @@ export const DashboardPage: React.FC = () => {
         setAdviseeRecords(advisees);
       } else {
         // ADMIN / MODERATOR
-        const [terms, overview, queue, advisees, progress, progs, crs] = await Promise.all([
+        const isAdminActor = currentRole === 'ADMIN' || Boolean(user?.is_superuser);
+        const [terms, overview, queue, advisees, progress, progs, crs, reqs] = await Promise.all([
           academicRecordsApi.getTerms().catch(() => []),
           analyticsApi.getOverview().catch(() => null),
           advisingApi.fetchQueue().catch(() => []),
@@ -191,6 +195,7 @@ export const DashboardPage: React.FC = () => {
           analyticsApi.getProgrammeProgress().catch(() => null),
           curriculumApi.getProgrammes().catch(() => []),
           curriculumApi.getCourses().catch(() => []),
+          isAdminActor ? authApi.getSignUpRequests('ALL').catch(() => []) : Promise.resolve([]),
         ]);
         setAcademicTerms(terms);
         setAnalyticsOverview(overview);
@@ -199,6 +204,7 @@ export const DashboardPage: React.FC = () => {
         setProgrammeProgress(progress);
         setProgrammes(progs);
         setCourses(crs);
+        setSignUpRequests(Array.isArray(reqs) ? reqs : []);
 
         if (advisees && advisees.length > 0) {
           const firstAdvisee = advisees[0];
@@ -217,7 +223,7 @@ export const DashboardPage: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [currentRole]);
+  }, [currentRole, user?.is_superuser]);
 
   useEffect(() => {
     loadDashboardData();
@@ -1483,10 +1489,109 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
+  const handleApproveSignUp = async (req: SignUpRequestItem) => {
+    try {
+      const updated = await authApi.approveSignUpRequest(req.id, 'Approved by Administrator');
+      setSignUpRequests((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      addToast({
+        type: 'success',
+        title: 'Sign-Up Approved',
+        message: `${req.username} (${req.requested_role}) is now active.`,
+      });
+    } catch (err: unknown) {
+      addToast({
+        type: 'danger',
+        title: 'Approval Failed',
+        message: err instanceof Error ? err.message : 'Unable to approve sign-up request.',
+      });
+    }
+  };
+
+  const handleRejectSignUp = async (req: SignUpRequestItem) => {
+    try {
+      const updated = await authApi.rejectSignUpRequest(req.id, 'Declined by Administrator');
+      setSignUpRequests((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      addToast({
+        type: 'warning',
+        title: 'Sign-Up Declined',
+        message: `${req.username} (${req.requested_role}) request declined.`,
+      });
+    } catch (err: unknown) {
+      addToast({
+        type: 'danger',
+        title: 'Rejection Failed',
+        message: err instanceof Error ? err.message : 'Unable to decline sign-up request.',
+      });
+    }
+  };
+
   // ==========================================
   // 5. SYSTEM ADMINISTRATOR VIEW
   // ==========================================
+  const isAdminAccount = currentRole === 'ADMIN' || Boolean(user?.is_superuser);
   const canManageTerms = isModeratorRole;
+  const signUpColumns: Column<SignUpRequestItem>[] = [
+    { key: 'username', header: 'Username', sortable: true },
+    {
+      key: 'first_name',
+      header: 'Applicant',
+      render: (item) => `${item.first_name} ${item.last_name}`.trim() || item.username,
+    },
+    { key: 'email', header: 'Email' },
+    {
+      key: 'requested_role',
+      header: 'Requested Role',
+      render: (item) => <Badge variant="info" size="sm">{item.requested_role}</Badge>,
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (item) => (
+        <Badge
+          variant={
+            item.status === 'APPROVED'
+              ? 'success'
+              : item.status === 'REJECTED'
+              ? 'danger'
+              : 'warning'
+          }
+          size="sm"
+        >
+          {item.status}
+        </Badge>
+      ),
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (item) =>
+        item.status === 'PENDING' ? (
+          <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => handleApproveSignUp(item)}
+              aria-label={`Approve signup ${item.username}`}
+            >
+              Approve
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => handleRejectSignUp(item)}
+              aria-label={`Reject signup ${item.username}`}
+            >
+              Reject
+            </Button>
+          </div>
+        ) : (
+          <span style={{ fontSize: '0.8rem', color: '#64748B' }}>
+            {item.reviewed_by_username ? `By ${item.reviewed_by_username}` : 'Processed'}
+          </span>
+        ),
+    },
+  ];
   const termColumns: Column<AcademicTerm>[] = [
     { key: 'code', header: 'Term Code', width: '120px', sortable: true },
     { key: 'name', header: 'Academic Term Name', sortable: true },
@@ -1683,6 +1788,29 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Admin-Only Sign-Up Approval Queue (Moderators & HODs) */}
+      {isAdminAccount && (
+        <div className={styles.cardContainer} style={{ marginBottom: '24px' }}>
+          <div className={styles.cardHeader}>
+            <div>
+              <h3 className={styles.cardTitle}>Moderator &amp; HOD Sign-Up Requests</h3>
+              <span className={styles.cardSubtitle}>
+                Review and approve institutional sign-up requests for Moderator and HOD access
+              </span>
+            </div>
+            <Badge variant="info" size="sm">
+              {signUpRequests.filter((r) => r.status === 'PENDING').length} Pending
+            </Badge>
+          </div>
+          <Table<SignUpRequestItem>
+            columns={signUpColumns}
+            data={signUpRequests}
+            keyExtractor={(item) => item.id}
+            caption="Moderator and HOD sign-up requests"
+          />
+        </div>
+      )}
 
       {/* Terms Table */}
       <div className={styles.cardContainer}>

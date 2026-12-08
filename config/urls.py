@@ -13,7 +13,13 @@ from accounts.views import (
     LogoutView,
     PasswordResetConfirmView,
     PasswordResetRequestView,
+    SignUpRequestApproveView,
+    SignUpRequestListView,
+    SignUpRequestRejectView,
+    SignUpView,
     StudentRecordDetailView,
+    TokenObtainView,
+    TokenRefreshView,
     UserMeView,
     UserProfileView,
 )
@@ -30,6 +36,21 @@ urlpatterns = [
     # Authentication & Profile
     path("api/auth/login/", LoginView.as_view(), name="auth-login"),
     path("api/auth/logout/", LogoutView.as_view(), name="auth-logout"),
+    path("api/auth/register/", SignUpView.as_view(), name="auth-register"),
+    path("api/auth/signup/", SignUpView.as_view(), name="auth-signup"),
+    path("api/auth/token/", TokenObtainView.as_view(), name="auth-token"),
+    path("api/auth/token/refresh/", TokenRefreshView.as_view(), name="auth-token-refresh"),
+    path("api/auth/signup-requests/", SignUpRequestListView.as_view(), name="auth-signup-requests"),
+    path(
+        "api/auth/signup-requests/<uuid:pk>/approve/",
+        SignUpRequestApproveView.as_view(),
+        name="auth-signup-request-approve",
+    ),
+    path(
+        "api/auth/signup-requests/<uuid:pk>/reject/",
+        SignUpRequestRejectView.as_view(),
+        name="auth-signup-request-reject",
+    ),
     path("api/auth/me/", UserMeView.as_view(), name="auth-me"),
     path("api/auth/profile/", UserProfileView.as_view(), name="auth-profile"),
     path(
